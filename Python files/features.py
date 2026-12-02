@@ -64,28 +64,43 @@ LESION_FEATURES = [
     "visibility", "severity_index", "abcd_score", "size_age", "hue_color_std", "dist_3d",
 ]
 
+# Groepen voor de ugly duclking vergelijkingen + ook per lichaamsdeel gaan kijken 
+# moedervlekken zien er anders uit op andere plekken 
+# Groepering zoals de 2de plaats van de competitie 
 
+PATIENT_GROUPS = {
+    "_pnorm": ["patient_id"],
+    "_pnorm_site": ["patient_id", "anatom_site_general"],
+    "_pnorm_locs": ["patient_id", "tbp_lv_location_simple"],
+    "_pnorm_loc": ["patient_id", "tbp_lv_location"],
+}
 
+def patient_cols():
+    return [c for c in NUM_COLS + LESION_FEATURES if c not in NO_PATIENT_NORM]
 
 # Dermatologen kijken naar hoe anders een lesion is dan de andere lesions van dezelfde patiënt.
 # Enkel lesions van de patiënt zelf gebruiken ==> geen labels ==> ook mogelijk op testset
 # = UGLY DUCKLING features
-def add_patient_features(df):
+# ook z-score binnen de groep per patient en per patient + lichaamsdeel
+def add_patient_features(df, groups=PATIENT_GROUPS):
     df = df.copy()
-    cols = [c for c in NUM_COLS + LESION_FEATURES if c not in NO_PATIENT_NORM]
+    cols = patient_cols()
+    x = df[cols].astype(np.float32)
+    new = {}
 
-    g = df.groupby("patient_id")[cols]
-    mean = g.transform("mean")
-    std = g.transform("std")
-    z = (df[cols] - mean) / (std + EPS)
-    z = z.fillna(0)  # patiënten met 1 letsel hebben een Nan standaardfout
-    z.columns = [c + "_pnorm" for c in cols]
+    for suffix, by in groups.items():
+        g = x.groupby([df[c] for c in by], dropna=False)
+        z = (x - g.transform("mean")) / (g.transform("std") + EPS)
+        z = z.fillna(0)  # patiënten met 1 letsel hebben een Nan standaardfout
+        for c in cols:
+            new[c + suffix] = z[c].astype(np.float32)
 
-    df = pd.concat([df, z], axis=1)
-    df["n_lesions_patient"] = df.groupby("patient_id")["isic_id"].transform("count")
-    df["log_n_lesions_patient"] = np.log1p(df["n_lesions_patient"])
-    return df
+    new["n_lesions_patient"] = df.groupby("patient_id")["isic_id"].transform("count")
+    new["log_n_lesions_patient"] = np.log1p(new["n_lesions_patient"])
 
+    return pd.concat([df, pd.DataFrame(new, index=df.index)], axis=1)
+
+COUNT_FEATURES = ["n_lesions_patient", "log_n_lesions_patient"]
 
 # One hot encoding van de categorische features. De "levels" van train mee geven bij val en test ==> kolommen blijven gelijk.
 def encode_categories(df, levels=None):
@@ -103,12 +118,23 @@ def build_features(df, levels=None):
     df = add_lesion_features(df)
     df = add_patient_features(df)
     df, levels = encode_categories(df, levels)
-
-    onehot_cols = [f"{c}={v}" for c, vals in levels.items() for v in vals]
-    pnorm_cols = [c for c in df.columns if c.endswith("_pnorm")]
-    feature_cols = NUM_COLS + LESION_FEATURES + pnorm_cols + ["n_lesions_patient", "log_n_lesions_patient"] + onehot_cols
+    groups = feature_groups(df.columns, levels)
+    feature_cols = [c for cols in groups.values() for c in cols]
     return df, feature_cols, levels
 
+# features per soort, is handig voor de ablatie
+def feature_groups(columns, levels):
+    columns = set(columns)
+    pc = patient_cols()
+    groups = {
+        "origineel": NUM_COLS,
+        "letsel": LESION_FEATURES,
+        "patient_z": [c + "_pnorm" for c in pc],
+        "patient_z_lichaamsdeel": [c + suf for suf in ["_pnorm_site", "_pnorm_locs", "_pnorm_loc"] for c in pc],
+        "aantallen": COUNT_FEATURES,
+        "categorie": [f"{c}={v}" for c, vals in levels.items() for v in vals],
+    }
+    return {k: [c for c in v if c in columns] for k, v in groups.items()}
 
 # De area under the curve (AUC) van elke feature apart, in elke fold gesplitst per patiënt.
 # Betrouwbare features moeten in dezeelfde richting werken in elke fold zelf
@@ -127,7 +153,6 @@ def feature_stability(df, feature_cols, n_splits=5, seed=42):
                 aucs[c].append(np.nan)
             else:
                 aucs[c].append(roc_auc_score(y[ok], x[ok]))
-
     fold_auc = pd.DataFrame(aucs).T          # rijen = features en kolommen = folds
     mean = fold_auc.mean(axis=1)
     direction = np.sign(mean - 0.5)           # +1: hoger = meer risico en -1: lager = meer risico
@@ -143,7 +168,6 @@ def feature_stability(df, feature_cols, n_splits=5, seed=42):
     return res.sort_values("auc_mean", ascending=False)
 
 
-
 #  Alle features die in alle folds werken bijhouden, eventueel weggooien van bijna-duplicaten (|r| > max_corr)
 def select_features(stability, df, min_auc=0.55, max_corr=0.95, sample_size=50000, seed=42, corr_method="spearman"):
     keep = stability[(stability["auc_mean"] >= min_auc) & stability["same_direction"]].index.tolist()
@@ -154,7 +178,7 @@ def select_features(stability, df, min_auc=0.55, max_corr=0.95, sample_size=5000
     corr = sample.astype(float).corr(method=corr_method).abs()
 
     selected = []
-    for c in keep: # keep is al gesorteerd van beste naar slechtste
+    for c in keep:  # keep is al gesorteerd van beste naar slechtste
         if all(corr.loc[c, s] < max_corr for s in selected):
             selected.append(c)
     return selected
@@ -177,7 +201,7 @@ class MetaScaler:
     def transform(self, df):
         x = df[self.cols].astype(float).fillna(self.median)
         x = (x - self.mean) / self.std
-        return x.clip(-5, 5).values.astype(np.float32)  # uitschieters afkappen op -5 tot 5 standaardafwijkingen
+        return x.clip(-5, 5).values.astype(np.float32)  # uitschieters afkappen
 
     # om mee te bewaren in de checkpoint
     def state_dict(self):
