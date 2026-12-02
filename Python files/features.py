@@ -145,16 +145,16 @@ def feature_stability(df, feature_cols, n_splits=5, seed=42):
 
 
 #  Alle features die in alle folds werken bijhouden, eventueel weggooien van bijna-duplicaten (|r| > max_corr)
-def select_features(stability, df, min_auc=0.55, max_corr=0.95, sample_size=50000, seed=42):
+def select_features(stability, df, min_auc=0.55, max_corr=0.95, sample_size=50000, seed=42, corr_method="spearman"):
     keep = stability[(stability["auc_mean"] >= min_auc) & stability["same_direction"]].index.tolist()
 
     sample = df[keep]
     if len(sample) > sample_size:
         sample = sample.sample(sample_size, random_state=seed)
-    corr = sample.astype(float).corr().abs()
+    corr = sample.astype(float).corr(method=corr_method).abs()
 
     selected = []
-    for c in keep:  # keep is al gesorteerd van beste naar slechtste
+    for c in keep: # keep is al gesorteerd van beste naar slechtste
         if all(corr.loc[c, s] < max_corr for s in selected):
             selected.append(c)
     return selected
