@@ -44,6 +44,26 @@ def read_metadata(path, training=True):
         df["target"] = df["target"].astype(int)
     return df
 
+
+
+def make_folds(metadata, n_splits=5, seed=42, n_tries=20):
+    #
+    best, best_score = None, np.inf
+    for s in range(seed, seed + n_tries):
+        sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=s)
+        folds = np.zeros(len(metadata), dtype=int)
+        for k, (_, idx) in enumerate(sgkf.split(metadata, metadata["target"], groups=metadata["patient_id"])):
+            folds[idx] = k
+        pos = np.bincount(folds, weights=metadata["target"].values, minlength=n_splits)
+        size = np.bincount(folds, minlength=n_splits)
+        # relatieve spreiding van maligne + beelden per fold (lager = gelijker)
+        score = pos.std() / pos.mean() + size.std() / size.mean()
+        if score < best_score:
+            best, best_score = folds, score
+    return best
+
+
+
 def split_metadata(metadata, seed=42, n_splits=5, fold=0):
     """Return training and validation DataFrames.
 
@@ -148,7 +168,7 @@ class ISICDataset(Dataset):
 
         self.meta = None
         if meta_features is not None:
-            assert len(meta_features) == len(self.metadata), """meta_features en -data zijn niet even lang"""
+            assert len(meta_features) == len(self.metadata), "meta_features en metadata zijn niet even lang"
             self.meta = torch.as_tensor(np.asarray(meta_features), dtype=torch.float32)
 
     def __len__(self):

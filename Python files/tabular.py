@@ -26,7 +26,9 @@ LGB_PARAMS = dict(
 
 # dataframe als numpy doorgeven, LightGBM tript em soms over tekens zoals ':' en ',' in de kolomnamen
 def _x(df, cols):
-    return df[cols].values.astype(np.float32)
+    x = df[cols].astype(np.float32)
+    x.columns = [f"f{i}" for i in range(len(cols))]
+    return x
 
 
 # Traint een paar modellen, elk op alle malgine lesions + een andere random set van benigne lesions.
@@ -46,28 +48,42 @@ def predict_lgbm(models, df, cols):
     return np.mean([m.predict_proba(_x(df, cols))[:, 1] for m in models], axis=0)
 
 
-# de partial AUC score per fold, folds gesplits per patient
-def cv_pauc(df, cols, n_splits=5, seed=42, **kwargs):
-    sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
-    scores = []
-    for tr_idx, va_idx in sgkf.split(df, df["target"], groups=df["patient_id"]):
-        tr, va = df.iloc[tr_idx], df.iloc[va_idx]
-        models = train_lgbm(tr, cols, **kwargs)
-        scores.append(score_pauc(va["target"], predict_lgbm(models, va, cols)))
-    return np.array(scores)
+# Out of fold voorspellingen over de hele dataaset
+# Voorspelling ve model dat patient nog nooit heeft gezien
+def cv_oof(df, cols, folds, extra=None, **kwargs):
+    oof = np.zeros(len(df))
+    fold_scores = []
+    used_cols = list(cols)
+    for k in np.unique(folds):
+        tr = df[folds != k]
+        va = df[folds == k]
+        used_cols = list(cols)
+        if extra is not None:
+            ex = extra().fit(tr)
+            tr_extra, va_extra = ex.transform(tr), ex.transform(va)
+            tr = pd.concat([tr, tr_extra], axis=1)
+            va = pd.concat([va, va_extra], axis=1)
+            used_cols += list(tr_extra.columns)
+        models = train_lgbm(tr, used_cols, **kwargs)
+        pred = predict_lgbm(models, va, used_cols)
+        oof[folds == k] = pred
+        fold_scores.append(score_pauc(va["target"], pred))
+    return oof, np.array(fold_scores), used_cols
 
 
 # Voor elke set features: kruisvalidatie op train (gemiddelde ± std) en score op de validatie
-def compare_feature_sets(train_df, val_df, feature_sets, **kwargs):
+def compare_feature_sets(df, folds, feature_sets, **kwargs):
     rows = []
-    for name, cols in feature_sets.items():
-        cv = cv_pauc(train_df, cols, **kwargs)
-        models = train_lgbm(train_df, cols, **kwargs)
-        val = score_pauc(val_df["target"], predict_lgbm(models, val_df, cols))
-        rows.append([name, len(cols), cv.mean(), cv.std(), val])
-        print(f"{name:40s} {len(cols):4d} features | CV {cv.mean():.4f} ± {cv.std():.4f} | val {val:.4f}")
-    return pd.DataFrame(rows, columns=["set", "n_features", "cv_pauc", "cv_std", "val_pauc"])
-
+    oofs = {}
+    for name, spec in feature_sets.items():
+        cols, extra = spec if isinstance(spec, tuple) else (spec, None)
+        oof, scores, used = cv_oof(df, cols, folds, extra=extra, **kwargs)
+        total = score_pauc(df["target"], oof)
+        rows.append([name, len(used), total, scores.mean(), scores.std()])
+        oofs[name] = oof
+        print(f"{name:45s} {len(used):4d} features | OOF {total:.4f} | folds {scores.mean():.4f} ± {scores.std():.4f}")
+    res = pd.DataFrame(rows, columns=["set", "n_features", "oof_pauc", "fold_mean", "fold_std"])
+    return res, oofs
 
 def feature_importance(models, cols):
     """Gemiddelde 'gain' importance over de modellen, in procent."""
