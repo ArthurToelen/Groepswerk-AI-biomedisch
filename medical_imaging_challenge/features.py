@@ -69,6 +69,7 @@ LESION_FEATURES = [
 
 # Dermatologen kijken naar hoe anders een lesion is dan de andere lesions van dezelfde patiënt.
 # Enkel lesions van de patiënt zelf gebruiken ==> geen labels ==> ook mogelijk op testset
+# = UGLY DUCKLING features
 def add_patient_features(df):
     df = df.copy()
     cols = [c for c in NUM_COLS + LESION_FEATURES if c not in NO_PATIENT_NORM]
