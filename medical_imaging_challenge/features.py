@@ -1,0 +1,192 @@
+# Nieuwe file, hierin de features extracten van de metadata 
+# In totaal ongeveer 140 mogelijke features, enkele later selecteren
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import StratifiedGroupKFold
+
+# de numerieke kolommen die zowel in train als in test zitten
+NUM_COLS = [
+    "age_approx", "clin_size_long_diam_mm",
+    "tbp_lv_A", "tbp_lv_Aext", "tbp_lv_B", "tbp_lv_Bext", "tbp_lv_C", "tbp_lv_Cext",
+    "tbp_lv_H", "tbp_lv_Hext", "tbp_lv_L", "tbp_lv_Lext",
+    "tbp_lv_areaMM2", "tbp_lv_area_perim_ratio", "tbp_lv_color_std_mean",
+    "tbp_lv_deltaA", "tbp_lv_deltaB", "tbp_lv_deltaL", "tbp_lv_deltaLB", "tbp_lv_deltaLBnorm",
+    "tbp_lv_eccentricity", "tbp_lv_minorAxisMM", "tbp_lv_nevi_confidence",
+    "tbp_lv_norm_border", "tbp_lv_norm_color", "tbp_lv_perimeterMM",
+    "tbp_lv_radial_color_std_max", "tbp_lv_stdL", "tbp_lv_stdLExt",
+    "tbp_lv_symm_2axis", "tbp_lv_symm_2axis_angle", "tbp_lv_x", "tbp_lv_y", "tbp_lv_z",
+]
+
+# image_type en copyright_license zijn overal hetzelfde dus die laten we weg
+CAT_COLS = ["sex", "anatom_site_general", "tbp_tile_type",
+            "tbp_lv_location", "tbp_lv_location_simple", "attribution"]
+
+# deze hebben geen zin om binnen een patiënt te normaliseren
+NO_PATIENT_NORM = ["age_approx", "tbp_lv_x", "tbp_lv_y", "tbp_lv_z", "tbp_lv_symm_2axis_angle"]
+
+EPS = 1e-6
+
+
+def add_lesion_features(df):
+    df = df.copy()
+
+    # features omtrent de vorm van de lesions
+    df["lesion_size_ratio"] = df["tbp_lv_minorAxisMM"] / (df["clin_size_long_diam_mm"] + EPS)
+    df["lesion_shape_index"] = df["tbp_lv_areaMM2"] / (df["tbp_lv_perimeterMM"] ** 2 + EPS)
+    df["perimeter_area_ratio"] = df["tbp_lv_perimeterMM"] / (df["tbp_lv_areaMM2"] + EPS)
+    df["log_area"] = np.log1p(df["tbp_lv_areaMM2"])
+    df["log_size"] = np.log1p(df["clin_size_long_diam_mm"])
+    df["border_complexity"] = df["tbp_lv_norm_border"] + df["tbp_lv_symm_2axis"]
+
+    # features omtrent de kleur van de lesions: contrast tussen letsel en de huid errond
+    df["hue_contrast"] = (df["tbp_lv_H"] - df["tbp_lv_Hext"]).abs()
+    df["luminance_contrast"] = df["tbp_lv_deltaL"].abs()
+    df["color_diff"] = np.sqrt(df["tbp_lv_deltaA"] ** 2 + df["tbp_lv_deltaB"] ** 2 + df["tbp_lv_deltaL"] ** 2)
+    df["color_uniformity"] = df["tbp_lv_color_std_mean"] / (df["tbp_lv_radial_color_std_max"] + EPS)
+    df["visibility"] = df["tbp_lv_deltaLBnorm"] + df["tbp_lv_norm_color"]
+
+    # combinaties van enkele features diei gebruitk worden om de zien of het letsel verdacht is
+    df["severity_index"] = (df["tbp_lv_norm_border"] + df["tbp_lv_norm_color"] + df["tbp_lv_eccentricity"]) / 3
+    df["abcd_score"] = df["tbp_lv_symm_2axis"] + df["tbp_lv_norm_border"] + df["tbp_lv_norm_color"] + df["log_size"]
+    df["size_age"] = df["clin_size_long_diam_mm"] * df["age_approx"]
+    df["hue_color_std"] = df["tbp_lv_H"] * df["tbp_lv_color_std_mean"]
+
+    # positie op het lichaam
+    df["dist_3d"] = np.sqrt(df["tbp_lv_x"] ** 2 + df["tbp_lv_y"] ** 2 + df["tbp_lv_z"] ** 2)
+    return df
+
+
+LESION_FEATURES = [
+    "lesion_size_ratio", "lesion_shape_index", "perimeter_area_ratio", "log_area", "log_size",
+    "border_complexity", "hue_contrast", "luminance_contrast", "color_diff", "color_uniformity",
+    "visibility", "severity_index", "abcd_score", "size_age", "hue_color_std", "dist_3d",
+]
+
+
+
+
+# Dermatologen kijken naar hoe anders een lesion is dan de andere lesions van dezelfde patiënt.
+# Enkel lesions van de patiënt zelf gebruiken ==> geen labels ==> ook mogelijk op testset
+def add_patient_features(df):
+    df = df.copy()
+    cols = [c for c in NUM_COLS + LESION_FEATURES if c not in NO_PATIENT_NORM]
+
+    g = df.groupby("patient_id")[cols]
+    mean = g.transform("mean")
+    std = g.transform("std")
+    z = (df[cols] - mean) / (std + EPS)
+    z = z.fillna(0)  # patiënten met 1 letsel hebben een Nan standaardfout
+    z.columns = [c + "_pnorm" for c in cols]
+
+    df = pd.concat([df, z], axis=1)
+    df["n_lesions_patient"] = df.groupby("patient_id")["isic_id"].transform("count")
+    df["log_n_lesions_patient"] = np.log1p(df["n_lesions_patient"])
+    return df
+
+
+# One hot encoding van de categorische features. De "levels" van train mee geven bij val en test ==> kolommen blijven gelijk.
+def encode_categories(df, levels=None):
+    if levels is None:
+        levels = {c: sorted(df[c].dropna().unique().tolist()) for c in CAT_COLS if c in df.columns}
+    onehot = {}
+    for col, values in levels.items():
+        for v in values:
+            onehot[f"{col}={v}"] = (df[col] == v).astype(np.float32)
+    df = pd.concat([df, pd.DataFrame(onehot, index=df.index)], axis=1)
+    return df, levels
+
+# Functie om alles samen te goeien: geeft een normaal df terug + df met features + levels van de categorische features van de one-hot encoding.
+def build_features(df, levels=None):
+    df = add_lesion_features(df)
+    df = add_patient_features(df)
+    df, levels = encode_categories(df, levels)
+
+    onehot_cols = [f"{c}={v}" for c, vals in levels.items() for v in vals]
+    pnorm_cols = [c for c in df.columns if c.endswith("_pnorm")]
+    feature_cols = NUM_COLS + LESION_FEATURES + pnorm_cols + ["n_lesions_patient", "log_n_lesions_patient"] + onehot_cols
+    return df, feature_cols, levels
+
+
+# De area under the curve (AUC) van elke feature apart, in elke fold gesplitst per patiënt.
+# Betrouwbare features moeten in dezeelfde richting werken in elke fold zelf
+# Maar weinig maligne lesions ==> enkel gebruiken op train split, anders features met validatiedata
+def feature_stability(df, feature_cols, n_splits=5, seed=42):
+    sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+    aucs = {c: [] for c in feature_cols}
+
+    for _, idx in sgkf.split(df, df["target"], groups=df["patient_id"]):
+        part = df.iloc[idx]
+        y = part["target"].values
+        for c in feature_cols:
+            x = part[c].values.astype(float)
+            ok = ~np.isnan(x)
+            if ok.sum() < 10 or len(np.unique(y[ok])) < 2 or np.std(x[ok]) == 0:
+                aucs[c].append(np.nan)
+            else:
+                aucs[c].append(roc_auc_score(y[ok], x[ok]))
+
+    fold_auc = pd.DataFrame(aucs).T          # rijen = features en kolommen = folds
+    mean = fold_auc.mean(axis=1)
+    direction = np.sign(mean - 0.5)           # +1: hoger = meer risico en -1: lager = meer risico
+    aligned = 0.5 + (fold_auc - 0.5).mul(direction, axis=0)
+
+    res = pd.DataFrame({
+        "auc_mean": aligned.mean(axis=1),
+        "auc_std": aligned.std(axis=1),
+        "auc_min": aligned.min(axis=1),
+        "same_direction": (aligned > 0.5).all(axis=1),
+        "higher_is_riskier": direction > 0,
+    })
+    return res.sort_values("auc_mean", ascending=False)
+
+
+
+#  Alle features die in alle folds werken bijhouden, eventueel weggooien van bijna-duplicaten (|r| > max_corr)
+def select_features(stability, df, min_auc=0.55, max_corr=0.95, sample_size=50000, seed=42):
+    keep = stability[(stability["auc_mean"] >= min_auc) & stability["same_direction"]].index.tolist()
+
+    sample = df[keep]
+    if len(sample) > sample_size:
+        sample = sample.sample(sample_size, random_state=seed)
+    corr = sample.astype(float).corr().abs()
+
+    selected = []
+    for c in keep:  # keep is al gesorteerd van beste naar slechtste
+        if all(corr.loc[c, s] < max_corr for s in selected):
+            selected.append(c)
+    return selected
+
+
+#Nan vervangen door mediaan en al de nuttige (niet leeftijd etc) features standaardiseren met de statistieken van de train split. 
+class MetaScaler:
+
+    def __init__(self, cols):
+        self.cols = list(cols)
+
+    def fit(self, df):
+        x = df[self.cols].astype(float)
+        self.median = x.median()
+        x = x.fillna(self.median)
+        self.mean = x.mean()
+        self.std = x.std().replace(0, 1)
+        return self
+
+    def transform(self, df):
+        x = df[self.cols].astype(float).fillna(self.median)
+        x = (x - self.mean) / self.std
+        return x.clip(-5, 5).values.astype(np.float32)  # uitschieters afkappen op -5 tot 5 standaardafwijkingen
+
+    # om mee te bewaren in de checkpoint
+    def state_dict(self):
+        return {"cols": self.cols, "median": self.median.to_dict(),
+                "mean": self.mean.to_dict(), "std": self.std.to_dict()}
+
+    @classmethod
+    def from_state_dict(cls, state):
+        s = cls(state["cols"])
+        s.median = pd.Series(state["median"])
+        s.mean = pd.Series(state["mean"])
+        s.std = pd.Series(state["std"])
+        return s
