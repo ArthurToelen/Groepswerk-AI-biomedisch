@@ -95,12 +95,18 @@ def add_patient_features(df, groups=PATIENT_GROUPS):
         for c in cols:
             new[c + suffix] = z[c].astype(np.float32)
 
+    rank = x.groupby(df["patient_id"]).rank(pct=True)
+    for c in cols:
+        new[c + "_prank"] = rank[c].astype(np.float32)
+
     new["n_lesions_patient"] = df.groupby("patient_id")["isic_id"].transform("count")
-    new["log_n_lesions_patient"] = np.log1p(new["n_lesions_patient"])
+    new["n_lesions_site"] = df.groupby(["patient_id", "anatom_site_general"], dropna=False)["isic_id"].transform("count")
+    new["n_lesions_locs"] = df.groupby(["patient_id", "tbp_lv_location_simple"], dropna=False)["isic_id"].transform("count")
+    new["frac_lesions_locs"] = new["n_lesions_locs"] / new["n_lesions_patient"]
 
     return pd.concat([df, pd.DataFrame(new, index=df.index)], axis=1)
 
-COUNT_FEATURES = ["n_lesions_patient", "log_n_lesions_patient"]
+COUNT_FEATURES = ["n_lesions_patient", "n_lesions_site", "n_lesions_locs", "frac_lesions_locs"]
 
 # One hot encoding van de categorische features. De "levels" van train mee geven bij val en test ==> kolommen blijven gelijk.
 def encode_categories(df, levels=None):
@@ -131,6 +137,7 @@ def feature_groups(columns, levels):
         "letsel": LESION_FEATURES,
         "patient_z": [c + "_pnorm" for c in pc],
         "patient_z_lichaamsdeel": [c + suf for suf in ["_pnorm_site", "_pnorm_locs", "_pnorm_loc"] for c in pc],
+        "patient_rang": [c + "_prank" for c in pc],
         "aantallen": COUNT_FEATURES,
         "categorie": [f"{c}={v}" for c, vals in levels.items() for v in vals],
     }
