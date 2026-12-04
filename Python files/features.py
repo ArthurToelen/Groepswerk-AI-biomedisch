@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold
+from sklearn.decomposition import PCA
 
 # de numerieke kolommen die zowel in train als in test zitten
 NUM_COLS = [
@@ -222,3 +223,33 @@ class MetaScaler:
         s.mean = pd.Series(state["mean"])
         s.std = pd.Series(state["std"])
         return s
+
+
+
+# PCA uittessten aangezien de professor zei dat dit wel nuttig kon zijn na de oefening
+# PCA op gestandaardiseerde kolommen als extra features.
+# Standaardiseren want PCA is gevoelig voor de schaal van de kolommen.
+COLOR_COLS = [
+    "tbp_lv_A", "tbp_lv_Aext", "tbp_lv_B", "tbp_lv_Bext", "tbp_lv_C", "tbp_lv_Cext",
+    "tbp_lv_H", "tbp_lv_Hext", "tbp_lv_L", "tbp_lv_Lext",
+    "tbp_lv_deltaA", "tbp_lv_deltaB", "tbp_lv_deltaL", "tbp_lv_deltaLB", "tbp_lv_deltaLBnorm",
+    "tbp_lv_color_std_mean", "tbp_lv_radial_color_std_max", "tbp_lv_stdL", "tbp_lv_stdLExt", "tbp_lv_norm_color",
+]
+
+
+class PCAFeatures:
+
+    def __init__(self, cols, n_components=5, prefix="pca"):
+        self.cols = list(cols)
+        self.n_components = n_components
+        self.prefix = prefix
+
+    def fit(self, df):
+        self.scaler = MetaScaler(self.cols).fit(df)
+        self.pca = PCA(n_components=self.n_components, random_state=0).fit(self.scaler.transform(df))
+        return self
+
+    def transform(self, df):
+        comps = self.pca.transform(self.scaler.transform(df))
+        names = [f"{self.prefix}_{i + 1}" for i in range(comps.shape[1])]
+        return pd.DataFrame(comps.astype(np.float32), columns=names, index=df.index)
