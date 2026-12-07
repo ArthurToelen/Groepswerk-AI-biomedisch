@@ -253,3 +253,76 @@ class PCAFeatures:
         comps = self.pca.transform(self.scaler.transform(df))
         names = [f"{self.prefix}_{i + 1}" for i in range(comps.shape[1])]
         return pd.DataFrame(comps.astype(np.float32), columns=names, index=df.index)
+
+
+# LEEFTIJD
+# Leeftijd zat tot nu toe enkel als ruwe kolom in het model (+ size_age).
+# Hier 2 nieuwe ideeën:
+#   1) interacties: bv basaalcelcarcinoom zit vooral op hoofd/hals bij oudere patiënten
+#   2) "ugly duckling" t.o.v. leeftijdsgenoten: hoe raar is dit letsel vergeleken met letsels van ANDERE
+#      patiënten van dezelfde leeftijd (en evt geslacht / lichaamsdeel)? Een vlek van 6 mm is normaal op 30, niet op 75.
+
+AGE_BINS = [-np.inf, 40, 55, 70, np.inf]
+AGE_LABELS = ["<40", "40-55", "55-70", "70+"]
+
+
+def age_bin(df):
+    # leeftijdsgroep als tekst, ontbrekende leeftijd ==> eigen groep "?"
+    b = pd.cut(df["age_approx"], AGE_BINS, labels=AGE_LABELS, right=False)
+    return b.astype(object).fillna("?").astype(str)
+
+
+# Interacties met leeftijd: enkel deze rij nodig (geen labels, geen andere patiënten) ==> mag op alle data
+def add_age_features(df):
+    df = df.copy()
+    age = df["age_approx"]
+    head_neck = (df["anatom_site_general"] == "head/neck").astype(np.float32)
+    df["age_x_headneck"] = age * head_neck
+    df["age_x_H"] = age * df["tbp_lv_H"]
+    df["age_x_nevi"] = age * df["tbp_lv_nevi_confidence"]
+    df["age_x_color"] = age * df["tbp_lv_norm_color"]
+    df["age_x_deltaB"] = age * df["tbp_lv_deltaB"]
+    # leeftijd t.o.v. de andere patiënten van hetzelfde ziekenhuis (populaties verschillen per ziekenhuis)
+    df["age_rel_hospital"] = age - df.groupby("attribution")["age_approx"].transform("median")
+    return df
+
+
+AGE_FEATURES = ["age_x_headneck", "age_x_H", "age_x_nevi", "age_x_color", "age_x_deltaB", "age_rel_hospital"]
+
+
+# Z-score t.o.v. alle letsels van ANDERE patiënten in dezelfde groep (bv leeftijdsgroep + geslacht).
+# Gebruikt statistieken over andere patiënten ==> fitten op de train-fold (via extra= in cv_oof), net zoals PCAFeatures.
+# Op de testset gebruik je dan de statistieken van de train set.
+class AgeGroupZ:
+
+    def __init__(self, cols, by=("age_bin",), suffix="_agez", min_count=30):
+        self.cols = list(cols)
+        self.by = list(by)
+        self.suffix = suffix
+        self.min_count = min_count  # te kleine groepen ==> globale statistieken gebruiken
+
+    def _key(self, df):
+        parts = [age_bin(df) if b == "age_bin" else df[b].astype(object).fillna("?").astype(str) for b in self.by]
+        key = parts[0]
+        for p in parts[1:]:
+            key = key + "|" + p
+        return key
+
+    def fit(self, df):
+        x = df[self.cols].astype(np.float32)
+        g = x.groupby(self._key(df).values)
+        count = g.size()
+        ok = count[count >= self.min_count].index
+        self.mean = g.mean().loc[ok]
+        self.std = g.std().loc[ok]
+        self.global_mean = x.mean()
+        self.global_std = x.std()
+        return self
+
+    def transform(self, df):
+        key = self._key(df).values
+        mean = self.mean.reindex(key).fillna(self.global_mean)  # onbekende/kleine groep ==> globaal
+        std = self.std.reindex(key).fillna(self.global_std)
+        z = (df[self.cols].astype(np.float32).values - mean.values) / (std.values + EPS)
+        names = [c + self.suffix for c in self.cols]
+        return pd.DataFrame(z.astype(np.float32), columns=names, index=df.index)
