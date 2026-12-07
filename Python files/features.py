@@ -326,3 +326,70 @@ class AgeGroupZ:
         z = (df[self.cols].astype(np.float32).values - mean.values) / (std.values + EPS)
         names = [c + self.suffix for c in self.cols]
         return pd.DataFrame(z.astype(np.float32), columns=names, index=df.index)
+
+
+
+# PATIËNTNIVEAU
+# De z-scores en rangen binnen de patiënt halen het niveau van de patiënt juist weg:
+# een letsel met z = 2 bij iemand met allemaal lichte vlekjes is iets anders dan bij iemand met veel donkere moedervlekken.
+# De foutenstudie toonde dat n_lesions_patient (ook info over de patiënt zelf) wel echt helpt ==> hier meer van die info.
+# Alles is label-vrij en enkel binnen 1 patiënt berekend ==> mag op alle data, net zoals add_patient_features.
+
+# belangrijkste kolommen (kleur, grootte, vorm, nevi) om de patiënt mee te beschrijven
+AGG_COLS = [
+    "tbp_lv_H", "tbp_lv_deltaB", "tbp_lv_B", "tbp_lv_nevi_confidence", "tbp_lv_norm_color",
+    "clin_size_long_diam_mm", "tbp_lv_areaMM2", "tbp_lv_color_std_mean", "tbp_lv_norm_border", "tbp_lv_eccentricity",
+]
+ATYPICAL_Z = 2.0  # vanaf welke |z| binnen de patiënt een letsel "raar" is
+
+
+def add_patient_level_features(df):
+    """Moet na build_features (gebruikt de _pnorm z-scores)."""
+    df = df.copy()
+    pid = df["patient_id"]
+    new = {}
+
+    # 1) beschrijving van de patiënt zelf: gemiddelde en spreiding van zijn letsels
+    x = df[AGG_COLS].astype(np.float32)
+    g = x.groupby(pid)
+    mean, std = g.transform("mean"), g.transform("std")
+    for c in AGG_COLS:
+        new["pat_mean_" + c] = mean[c]
+        new["pat_std_" + c] = std[c].fillna(0)
+
+    # 2) atypie: hoe "raar" is dit letsel over alle belangrijke kolommen samen, en hoeveel rare letsels heeft de patiënt?
+    absz = df[[c + "_pnorm" for c in AGG_COLS]].abs()
+    atyp_score = absz.mean(axis=1)
+    atyp_max = absz.max(axis=1)
+    is_atyp = (atyp_max > ATYPICAL_Z).astype(np.float32)
+    new["atyp_score"] = atyp_score
+    new["atyp_max"] = atyp_max
+    new["atyp_prank"] = atyp_score.groupby(pid).rank(pct=True)
+    new["is_most_atypical"] = (atyp_score == atyp_score.groupby(pid).transform("max")).astype(np.float32)
+    new["pat_n_atypical"] = is_atyp.groupby(pid).transform("sum")
+    new["pat_frac_atypical"] = is_atyp.groupby(pid).transform("mean")
+    new["pat_max_atyp"] = atyp_score.groupby(pid).transform("max")
+
+    # 3) robuuste z-score binnen de patiënt: mediaan en MAD i.p.v. gemiddelde en std.
+    #    Bij de gewone z-score maakt 1 heel raar letsel de std zelf groter, waardoor het minder opvalt.
+    cols = patient_cols()
+    x = df[cols].astype(np.float32)
+    g = x.groupby(pid)
+    med = g.transform("median")
+    mad = (x - med).abs().groupby(pid).transform("median") * 1.4826
+    scale = mad.where(mad > EPS, g.transform("std"))  # MAD = 0 (veel gelijke waarden) ==> std gebruiken
+    rz = ((x - med) / (scale + EPS)).clip(-50, 50).fillna(0)
+    for c in cols:
+        new[c + "_probust"] = rz[c].astype(np.float32)
+
+    new = pd.DataFrame(new, index=df.index).astype(np.float32)
+    return pd.concat([df, new], axis=1)
+
+
+PATIENT_AGG_FEATURES = [f"pat_{s}_{c}" for c in AGG_COLS for s in ("mean", "std")]
+ATYPICAL_FEATURES = ["atyp_score", "atyp_max", "atyp_prank", "is_most_atypical",
+                     "pat_n_atypical", "pat_frac_atypical", "pat_max_atyp"]
+
+
+def robust_z_features():
+    return [c + "_probust" for c in patient_cols()]
