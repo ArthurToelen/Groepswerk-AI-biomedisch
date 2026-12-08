@@ -125,3 +125,57 @@ def run_oof(df, folds, images, **kwargs):
         fold_scores.append(score)
         print(f"fold {fold} klaar: pAUC {score:.4f}")
     return oof, np.array(fold_scores)
+
+
+# ---------- Voor de submission: 1 CNN op alle trainingsdata, en voorspellen op de testset ----------
+
+def train_full(df, images, train_target="target", epochs=5, image_size=128, lr=3e-4, batch_size=64,
+               neg_per_pos=50, num_workers=4, seed=42, pretrained=True):
+    """Zelfde training als train_fold, maar op alle data (geen validatiefold). Geeft het getrainde model terug."""
+    random.seed(seed)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    train_df = df.reset_index(drop=True).copy()
+    train_df["target"] = train_df[train_target].astype(int)
+    train_tf = build_transforms(image_size, training=True)
+
+    model = SkinLesionClassifier(pretrained=pretrained).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    criterion = nn.BCEWithLogitsLoss()
+    scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda")
+
+    for epoch in range(epochs):
+        t0 = time.time()
+        epoch_df = sample_negatives(train_df, neg_per_pos=neg_per_pos, seed=seed + epoch)
+        train_loader = DataLoader(MemoryDataset(epoch_df, images, train_tf, target_col="target"),
+                                  batch_size=batch_size, shuffle=True, num_workers=num_workers, drop_last=True)
+        for group in optimizer.param_groups:
+            group["lr"] = lr * 0.5 * (1 + np.cos(np.pi * epoch / epochs))
+
+        model.train()
+        total_loss = 0.0
+        for batch in train_loader:
+            images_b = batch["image"].to(device)
+            targets = batch["target"].to(device)
+            optimizer.zero_grad()
+            with torch.autocast(device_type=device.type, enabled=device.type == "cuda"):
+                loss = criterion(model(images_b), targets)
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+            total_loss += loss.item() * len(images_b)
+        print(f"  alle data | epoch {epoch + 1}/{epochs} | {len(epoch_df)} beelden | "
+              f"loss {total_loss / len(train_loader.dataset):.4f} | {time.time() - t0:.0f}s")
+    return model
+
+
+def predict_images(model, df, images, image_size=128, batch_size=128, num_workers=4):
+    """Kansen voor alle beelden in df, in dezelfde volgorde als df."""
+    device = next(model.parameters()).device
+    loader = DataLoader(MemoryDataset(df, images, build_transforms(image_size, training=False)),
+                        batch_size=batch_size, shuffle=False, num_workers=num_workers)
+    ids, probs = predict(model, loader, device)
+    assert list(ids) == list(df["isic_id"].astype(str)), "volgorde van de voorspellingen klopt niet"
+    return np.array(probs)
