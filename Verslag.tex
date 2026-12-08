@@ -1,0 +1,120 @@
+\documentclass{article}
+% \usepackage[dutch]{babel}
+\usepackage{graphicx}
+\usepackage[colorlinks, linkcolor=black, citecolor=black, urlcolor=blue]{hyperref}
+\usepackage{geometry}
+\geometry{tmargin=3cm, bmargin=2.2cm, lmargin=2.2cm, rmargin=2cm}
+\usepackage{todonotes}
+\usepackage{subcaption}
+\usepackage{ifthen}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{url}
+\usepackage[numbib]{tocbibind}
+\usepackage{subfiles}
+\usepackage{parskip}
+\usepackage[inkscapelatex=false]{svg}
+\usepackage{booktabs}
+\usepackage{minted}
+\usepackage{color}
+\usepackage{xcolor, colortbl}
+\usepackage{float}
+\usepackage{pdfpages}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{comment}
+\usepackage{listings}
+\usepackage{textcomp}
+\usepackage[T1]{fontenc}
+\makeatletter
+\usepackage{titlesec}
+\begin{comment}
+    \titlespacing*{\section}{0pt}{1.2ex plus .5ex minus .2ex}{0.6ex plus .2ex}
+\AtBeginDocument{%
+  \setlength{\abovedisplayskip}{4pt plus 2pt minus 2pt}\setlength{\belowdisplayskip}{4pt plus 2pt minus 2pt}%
+  \setlength{\abovedisplayshortskip}{2pt plus 2pt}\setlength{\belowdisplayshortskip}{2pt plus 2pt}}
+\setlength{\intextsep}{6pt plus 2pt minus 2pt}
+\end{comment}
+
+
+\begin{document}
+
+% VOORBLAD INLADEN, ZORG ER ZEKER VOOR DA GE DEZE SHIT HEBT GEDOWNLOAD ZIE DE WHATSAPP
+\includepdf[pages=-,pagecommand={}]{Voorblad_Groepstaak_AI}
+\newpage
+
+\section{Introduction}
+
+Basal cell carcinoma, squamous cell carcinoma and cutaneous melanoma are some of the most frequent malignant and deadly skin cancers, with melanoma the least frequent but most lethal of the three. Melanoma had an estimated 337,969 new cases and 58,398 deaths worldwide in 2024~\cite{globocan_melanoma}. Survival highly depends on early detection, but the bottleneck is triage: selecting which lesions need evaluation by a dermatologist while wait times for such examinations range from months to years~\cite{Lambert2025}. Doctors rely on visual criteria such as the ABCD rule~\cite{Nachbar1994} and the ``ugly duckling'' sign: a person’s moles usually look like each other and a melanoma usually differs from this personal pattern~\cite{jensen2015abcdef}.
+
+The ISIC~2024 Kaggle challenge~\cite{kaggle_isic2024} addresses this triage problem using the SLICE-3D dataset~\cite{kurtansky2024slice3d}: $15\times15$~mm crops from 3D total-body photographs (TBP) of patients, taken at seven different dermatology centres. The quality of these pictures is not dermoscopic and is comparable to smartphone photographs which could make a model trained on them relevant for at home use. The training set contains 401,059 crops of 1,042 patients of which only 393 ($\approx$ 0.098\%) are malignant. Each crop comes with metadata (e.g., age, sex, hospital) and automated measurements of lesion size, shape, colour and 3D position on the body. The hidden test set contains a little over 500,000 crops of more than 1,200 patients. The winning solution out of 2,739 solutions reached a private kaggle score of 0.1726~\cite{kurtansky2025triage}. The metric for this private kaggle score is the partial area under the ROC curve (pAUC) above a true-positive rate of 80\%~\cite{wiki:pauc},
+
+\begin{equation}
+  \mathrm{pAUC} = \int_{0.8}^{1} \bigl[\,1 - \mathrm{FPR}(t)\,\bigr]\,\mathrm{d}t ,
+  \label{eq:pauc}
+\end{equation}
+
+with $\mathrm{FPR}(t)$ the false-positive rate at a TPR of $t$. Only the high-sensitivity part of the curve is relevant for triage. The score ranges from 0 to 0.2 and equals 0.02 for a random ranking. The first part covers the \hyperref[sec:method]{methodology} used in this project, consisting of the \hyperref[subsec:features]{feature engineering} evaluated with a gradient-boosting baseline and an \hyperref[subsec:errorstudy]{error study}. \textbf{VUL HIER NOG VERDER AAN VOOR DE VOLGENDE SECTIES DIE GESCHREVEN ZULLEN WORDEN.}
+
+\section{Methodology}
+\label{sec:method}
+\subsection{Feature engineering and ablation}
+\label{subsec:features}
+
+\paragraph{Related solutions.}
+To begin, the top solutions of this competition were examined to see what they integrated into their final design. Most of these solutions combined image models with gradient-boosted trees (e.g., CatBoost, LightGBM, XGBoost) on the metadata~\cite{kurtansky2025triage}. An important factor was the context of the patient imitating the ``ugly duckling'' sign, such as the size of the lesions relative to the patient’s average and the number of lesions. Other important additions include standardised features per patient and per patient $+$ body location, within-patient ranks and lesion counts, one shared data split for image and tabular models and undersampling the benign lesions to take care of the extreme class imbalance~\cite{isic2nd, isic9th, isic3rd}.
+
+\paragraph{Evaluation.}
+All experiments use the same 5-fold split grouped by patient so that no patient appears in both the training and the validation part~\cite{pedregosa2011}. Out of 20 random seeds, the most balanced split was kept (73--86 malignant lesions per fold) so that every experiment uses identical folds. A single validation split with about 83 malignant lesions proved too noisy, so every lesion receives an out-of-fold (OOF) prediction and the pAUC is computed over all 393 malignant lesions. Per fold, three LightGBM~\cite{lightgbm_docs} models are trained on all malignant lesions plus a different random sample of 100 times as many benign ones, with their predictions averaged.
+
+\paragraph{Features.}
+The baseline uses 34 numeric metadata columns available at test time
+and 45 one-hot categories (e.g., sex, anatomical site, location), columns that only exist in the training set are excluded. On top of this come 16 lesion features (e.g., shape ratios, colour contrast with the surrounding skin, ABCD-style combinations) and the patient context: each lesion is compared with the other lesions of its patient
+through a z-score and a rank,
+
+\begin{equation}
+  z_{ij} = \frac{x_{ij} - \mu_{p(i),j}}{\sigma_{p(i),j} + \varepsilon},
+  \qquad
+  r_{ij} = \frac{1}{n_{p(i)}} \sum_{k \in p(i)} \mathbf{1}\!\left[x_{kj} \le x_{ij}\right],
+  \label{eq:patient}
+\end{equation}
+
+with $x_{ij}$ feature $j$ of lesion $i$ and $\mu$, $\sigma$ computed over the $n_{p(i)}$ lesions of patient $p(i)$. The z-score is also computed per patient and anatomical site (three groupings) and lesion counts per patient and site are added. These features use no labels and can therefore be computed on the hidden test set. Finally, principal component analysis PCA (fitted per fold)~\cite{jolliffe2016pca} is tested as an alternative.
+
+\paragraph{Ablation results.}
+Table~\ref{tab:ablation} adds the feature groups one at a time. Only the patient context gives a clear gain: 0.1593 $\rightarrow$ 0.1672. The z-score within the patient and the lesion count provide most of it, this is in line with the number of moles being a risk factor for a melanoma ~\cite{Bhatt2016MelanomaMoles}. The lesion features have no effect, as trees can approximate such ratios by combining the original columns themselves. Feature importance proved to be misleading because site-specific z-scores made up 26.5\% of total split gain without a noticable performance improvement, since correlated features compete for splits and distribute these across tree ensembles~\cite{Chavent2021ESANN}. PCA keeps 99\% of the variance with 20 components but it lowers the pAUC by 0.009, the first component (29\% of the variance) even separated the classes worst. With 400,000 benign lesions, most variance describes variation in these lesions. The final LightGBM uses all 324, the compact set of 141 features is passed to the image models.   
+
+\subsection{Error study}
+\label{subsec:errorstudy}
+Since most differences in Table~\ref{tab:ablation} are small, their reliability was evaluated with three sources of uncertainty: the model seeds (LightGBM seed and sampled benign lesions), five fold splits and 300 bootstrap resamples of patients (not the lesions, these are dependent~\cite{Rutter2000Bootstrap}). Steps are compared pairwise with identical seeds and folds, this makes sure the shared noice cancels out~\cite{dietterich1998}. The model seeds barely matter (std = 0.0004), the split matters more (std = 0.0015) and the patient sample dominates (std = 0.0047, 95\% interval of the best model 0.158--0.175). Absolute scores should therefore be compared with caution. Pared difference are way more precise, the lesion features show no effect, the z-score helps in all runs but its interval include zero and the lesion count is the most reliable gain. Removing the hospital lowers the score in every run (95\% interval in the table below zero), it is a small (- 0.0026) but real effect. Since it reflects the hospital rather than the lesion, the feature is kept for the competition, but a model meant for new hospitals should logically be evaluated without it.
+  
+\begin{table}[t]
+  \centering
+  \caption{Cumulative feature ablation (LightGBM). OOF: pAUC over all lesions /
+    10 runs: mean $\pm$ std over 5 seeds and 5 splits / $\Delta$: paired gain over
+    the previous set (positive runs out of 10) with 95\% patient-bootstrap CI.}
+  \label{tab:ablation}
+  \small
+  \begin{tabular}{@{}lrccll@{}}
+    \toprule
+    Feature set & \# & OOF & 10 runs & $\Delta$ (runs$>$0) & 95\% CI \\
+    \midrule
+    1. Metadata + one-hot          &  79 & 0.1593 & $0.1596 \pm 0.0010$ & & \\
+    2. + lesion features           &  95 & 0.1593 & $0.1598 \pm 0.0010$ & $+0.0002$ (6) & $[-0.002, 0.002]$ \\
+    3. + z-score within patient    & 140 & 0.1624 & $0.1632 \pm 0.0014$ & $+0.0034$ (10) & $[-0.002, 0.010]$ \\
+    \quad Compact (+ lesion count) & 141 & 0.1655 & $0.1660 \pm 0.0014$ & $+0.0028$ (10) & $[\phantom{-}0.001, 0.006]$ \\
+    4. + z-score per site          & 275 & 0.1634 & -- & & \\
+    5. + rank within patient       & 320 & 0.1648 & -- & & \\
+    6. + lesion counts (all)       & 324 & \textbf{0.1672} & $\mathbf{0.1682 \pm 0.0016}$ & $+0.0021$ (9) & $[-0.002, 0.005]$ \\
+    7. All without hospital        & 317 & 0.1648 & $0.1656 \pm 0.0014$ & $-0.0026$ (0) & $[-0.004, -0.001]$ \\
+    8. All + 5 PCA colour comp.    & 329 & 0.1663 & -- & & \\
+    9. 20 PCA comp. + one-hot      &  65 & 0.1500 & -- & & \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\newpage
+\bibliographystyle{IEEEtran}
+\bibliography{referenties}
+
+\end{document}
