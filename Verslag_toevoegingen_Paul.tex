@@ -1,0 +1,131 @@
+% =====================================================================
+% Toevoegingen van Paul aan Verslag.tex (nog NIET in Verslag.tex gezet,
+% zodat de anderen eerst hun deel kunnen afwerken zonder merge-conflicten).
+% Elk blok staat hieronder met de plaats waar het hoort.
+% Nodig: map figuren/ (werkpunten.png, pauc_per_kankertype.png) en de
+% referentie tan2019efficientnet in referenties.bib (al toegevoegd).
+% =====================================================================
+
+% ---------------------------------------------------------------------
+% BLOK 1 - Introduction: vervang de zin
+%   "... and an \hyperref[subsec:errorstudy]{error study}. \textbf{VUL HIER NOG VERDER AAN ...}"
+% door:
+% ---------------------------------------------------------------------
+and an \hyperref[subsec:errorstudy]{error study}, followed by the \hyperref[subsec:stacking]{image models} and how they are combined with the tabular model. The \hyperref[sec:discussion]{discussion} then looks at where the final model fails (per cancer type and per hospital) and what its score means for triage in practice.
+
+
+% ---------------------------------------------------------------------
+% BLOK 2 - Error study: plak dit NA de laatste zin van de alinea
+%   "... a model meant for new hospitals should logically be evaluated without it."
+% (bevat de alinea "New hospitals" + Tabel tab:loho)
+% ---------------------------------------------------------------------
+\paragraph{New hospitals.}
+This was tested with a leave-one-hospital-out split: each of the seven centres is held out once and the model is trained on the other six. Table~\ref{tab:loho} reports the pAUC \emph{within} each centre, so the same lesions are scored under both splits and only the training data differ. A centre that was never seen costs about 0.010 (0.1677 $\rightarrow$ 0.1576, weighted by the number of malignant lesions), roughly as much as the whole patient context gained in Table~\ref{tab:ablation}. Removing the hospital columns does not reduce this loss (0.1556): the drop comes from the new centre itself (other patients, cameras or referral patterns), not from the model memorising the hospital. The effect differs strongly per centre, e.g.\ Memorial Sloan Kettering drops from 0.181 to 0.159, while the small Vienna cohort (14 malignant lesions) even improves. Athens (6) and Basel (13) have too few malignant lesions for a reliable score.
+
+\begin{table}[t]
+  \centering
+  \caption{pAUC within each hospital (tabular model, 324 features). Patient split: the fixed 5-fold split of Table~\ref{tab:ablation}. Hospital split: the hospital is never seen during training.}
+  \label{tab:loho}
+  \small
+  \begin{tabular}{@{}lrcccc@{}}
+    \toprule
+    & & \multicolumn{2}{c}{with hospital} & \multicolumn{2}{c}{without hospital} \\
+    \cmidrule(lr){3-4}\cmidrule(l){5-6}
+    Hospital & malignant & patient split & hospital split & patient split & hospital split \\
+    \midrule
+    Memorial Sloan Kettering & 174 & 0.1806 & 0.1593 & 0.1794 & 0.1581 \\
+    Frazer Institute (Queensland) & 81 & 0.1709 & 0.1614 & 0.1720 & 0.1614 \\
+    Hospital Cl\'inic de Barcelona & 72 & 0.1626 & 0.1581 & 0.1574 & 0.1517 \\
+    ACEMID MIA & 33 & 0.1527 & 0.1647 & 0.1557 & 0.1629 \\
+    ViDIR (Vienna) & 14 & 0.1371 & 0.1695 & 0.1401 & 0.1655 \\
+    University Hospital of Basel & 13 & 0.1244 & 0.1247 & 0.1250 & 0.1235 \\
+    University of Athens & 6 & 0.0591 & 0.0574 & 0.0565 & 0.0582 \\
+    \midrule
+    Weighted mean & 393 & \textbf{0.1677} & 0.1576 & 0.1668 & 0.1556 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+
+
+% ---------------------------------------------------------------------
+% BLOK 3 - Nieuwe subsectie, NA de Error study (dus na de ablatietabel tab:ablation)
+% (Image models and stacking + Tabel tab:submissions)
+% ---------------------------------------------------------------------
+\subsection{Image models and stacking}
+\label{subsec:stacking}
+
+\paragraph{Image models.}
+The image model is an EfficientNet-B0~\cite{tan2019efficientnet} pretrained on ImageNet, fine-tuned on the $128\times128$ crops with random flips, a random resized crop and a mild colour jitter. It is trained for a fixed five epochs (AdamW, learning rate $3\cdot10^{-4}$ with cosine decay). Every epoch uses all malignant lesions and a new random sample of 50 times as many benign ones. The number of epochs is fixed beforehand and never chosen on the validation fold, so the out-of-fold predictions remain honest; ten epochs did not help (fold~0: 0.1145 $\rightarrow$ 0.1062). On the same five patient folds as LightGBM, the CNN alone reaches an OOF pAUC of 0.1306. A second CNN is trained on an auxiliary target: whether the lesion received a \texttt{lesion\_id}, i.e.\ was flagged by a clinician as a lesion of interest. This target has about 56 times more positives and reaches 0.1221 on the malignancy task. Both CNNs are reproducible: retraining them gave exactly the same OOF scores.
+
+\paragraph{Stacking.}
+The CNN ranks the lesions very differently from LightGBM (Spearman 0.45 on fold~0), but a simple average of both rankings lowered the pAUC (0.1518 $\rightarrow$ 0.1454 on fold~0). Instead, the two OOF CNN predictions are added as two extra features to LightGBM, so the trees decide when the image adds information, as in the second-place solution~\cite{isic2nd}. This raises the OOF pAUC from 0.1677 to 0.1731 (+0.0053, 95\% patient-bootstrap CI $[+0.0008, +0.0107]$). Because all lesions of a patient fall in the same fold, the stacking uses the same split as every other experiment. Adding the ``ugly duckling'' transformation of Eq.~\eqref{eq:patient} to the CNN scores did not help reliably: the z-score within the patient improved all five folds but only by +0.0008 (CI $[-0.0002, +0.0019]$), the rank within the patient lowered the score ($-0.0011$), so these features were not kept.
+
+\paragraph{Hidden test set.}
+At test time LightGBM needs CNN predictions for the test lesions. A first submission used one CNN trained on all training data. This CNN is not the same kind of model as the five fold models whose OOF predictions LightGBM was trained on, and its predictions may be differently scaled. The final submission therefore averages the predictions of the five fold models. Table~\ref{tab:submissions} compares the submissions on the hidden test set. On the private leaderboard, the CNN features help (+0.0025 for the full-data CNN), but less than in the OOF estimate (+0.0053). On the smaller public part of the test set the order is reversed, which shows how strongly the score depends on the sample of patients (Section~\ref{subsec:errorstudy}). Averaging the five fold models removes this mismatch and gives the best result on both parts of the test set: 0.1670 private, +0.0015 over the full-data CNN and +0.0040 over LightGBM alone, now close to the gain of +0.0053 estimated out of fold. The CNN features thus also help on unseen patients, provided that the test-time predictions come from the same kind of models as the training features.
+
+\begin{table}[t]
+  \centering
+  \caption{Final models on the out-of-fold predictions and the hidden test set (Kaggle late submissions; the private score is the official ranking).}
+  \label{tab:submissions}
+  \small
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    Model & CNN predictions on the test set & OOF & Public & Private \\
+    \midrule
+    LightGBM (324 features) & -- & 0.1677 & 0.1784 & 0.1629 \\
+    LightGBM + 2 CNN features & 1 CNN trained on all data & 0.1731 & 0.1730 & 0.1655 \\
+    LightGBM + 2 CNN features & mean of the 5 fold CNNs & 0.1731 & 0.1780 & \textbf{0.1670} \\
+    \midrule
+    Winning solution~\cite{kurtansky2025triage} & (external data) & -- & -- & 0.1726 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+  
+
+
+
+
+% ---------------------------------------------------------------------
+% BLOK 4 - Nieuwe sectie Discussion, VOOR \newpage \bibliographystyle
+% (Tabel tab:types + Figuur fig:roc)
+% ---------------------------------------------------------------------
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Which cancers are missed?}
+Table~\ref{tab:types} splits the out-of-fold results of the final model per cancer type. Each row compares the malignant lesions of one type with \emph{all} benign lesions, so the pAUC is on the same scale as before. Melanoma \emph{in situ} is the hardest type: at the threshold that finds 80\% of all cancers, only 68\% of these early melanomas are found. These are thin, early lesions that look the most like ordinary moles, while invasive melanoma and squamous cell carcinoma are found more easily. The CNN mostly helps for basal cell carcinoma (0.166 $\rightarrow$ 0.175) and squamous cell carcinoma, where the image shows features that the automated measurements do not capture. With 73--163 lesions per type these differences are indicative rather than significant.
+
+\begin{table}[t]
+  \centering
+  \caption{Out-of-fold results per cancer type. Sensitivity at the global thresholds that find 80\% and 90\% of all malignant lesions.}
+  \label{tab:types}
+  \small
+  \begin{tabular}{@{}lrccccc@{}}
+    \toprule
+    & & \multicolumn{2}{c}{pAUC} & \multicolumn{2}{c}{LightGBM + CNN} \\
+    \cmidrule(lr){3-4}\cmidrule(l){5-6}
+    Cancer type & $n$ & LightGBM & + CNN & sens.\ at 80\% & sens.\ at 90\% \\
+    \midrule
+    Basal cell carcinoma & 163 & 0.1659 & 0.1752 & 0.83 & 0.89 \\
+    Melanoma in situ & 80 & 0.1609 & 0.1660 & 0.68 & 0.86 \\
+    Melanoma invasive / other & 77 & 0.1686 & 0.1684 & 0.81 & 0.94 \\
+    Squamous cell carcinoma & 73 & 0.1796 & 0.1838 & 0.88 & 0.93 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{What does the score mean for triage?}
+A pAUC of 0.17 is hard to interpret clinically, so Figure~\ref{fig:roc} (left) translates it into operating points. To find 80\% of the cancers, the final model refers 3.8\% of all lesions: 47 benign lesions per cancer found (61 without the CNN, so the image model removes 22\% of the unnecessary referrals). For 90\% sensitivity this rises to 87 benign lesions per cancer (123 without the CNN), and for 95\% to 193. In practice almost every patient still has at least one flagged lesion, because most patients have hundreds of lesions; the model is therefore a tool to prioritise lesions within a total-body scan rather than to decide which patients need a dermatologist.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.49\linewidth]{figuren/werkpunten.png}\hfill
+  \includegraphics[width=0.49\linewidth]{figuren/pauc_per_kankertype.png}
+  \caption{Left: benign lesions that are referred per cancer found, at the thresholds that find 80\%, 90\% and 95\% of all malignant lesions (out-of-fold). Right: pAUC per cancer type, malignant lesions of one type against all benign lesions.}
+  \label{fig:roc}
+\end{figure}
+
+\paragraph{Limitations.}
+The model does not transfer perfectly to new hospitals (Table~\ref{tab:loho}), small centres and rare cancer types have too few malignant lesions to evaluate them separately, and the score varies more with the sample of patients than with most modelling choices (Section~\ref{subsec:errorstudy}). Unlike the top solutions, no external dermoscopy images or synthetic lesions were used~\cite{kurtansky2025triage}; within these constraints the final model reaches an out-of-fold pAUC of 0.1731 and a private test score of 0.1670, about 0.006 below the winning solution.
+
