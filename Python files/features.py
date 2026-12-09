@@ -393,3 +393,18 @@ ATYPICAL_FEATURES = ["atyp_score", "atyp_max", "atyp_prank", "is_most_atypical",
 
 def robust_z_features():
     return [c + "_probust" for c in patient_cols()]
+
+
+# Ugly-duckling op de CNN-score: hoe verdacht is dit letsel volgens de CNN, vergeleken met de andere letsels
+# van dezelfde patiënt. Enkel op OOF-voorspellingen gebruiken: alle letsels van een patiënt zitten in dezelfde fold,
+# dus hun CNN-scores komen van hetzelfde model en zijn onderling vergelijkbaar.
+def add_cnn_patient_features(df, names=("cnn", "cnn_lesion")):
+    new = {}
+    for name in names:
+        g = df.groupby("patient_id")[name]
+        mean, std = g.transform("mean"), g.transform("std")
+        new[name + "_pnorm"] = ((df[name] - mean) / (std + EPS)).fillna(0)
+        new[name + "_prank"] = g.rank(pct=True)
+        new[name + "_pratio"] = df[name] / (mean + EPS)
+    new = pd.DataFrame(new, index=df.index).astype(np.float32)
+    return pd.concat([df, new], axis=1)
