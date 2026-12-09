@@ -13,9 +13,9 @@
 \usepackage[numbib]{tocbibind}
 \usepackage{subfiles}
 \usepackage{parskip}
-\usepackage[inkscapelatex=false]{svg}
+% \usepackage[inkscapelatex=false]{svg} % vereist Inkscape + -shell-escape; enkel aanzetten als je .svg gebruikt
 \usepackage{booktabs}
-\usepackage{minted}
+% \usepackage{minted} % vereist -shell-escape + Pygments; listings doet hetzelfde
 \usepackage{color}
 \usepackage{xcolor, colortbl}
 \usepackage{float}
@@ -26,7 +26,7 @@
 \usepackage{listings}
 \usepackage{textcomp}
 \usepackage[T1]{fontenc}
-\makeatletter
+\usepackage[utf8]{inputenc}
 \usepackage{titlesec}
 \begin{comment}
     \titlespacing*{\section}{0pt}{1.2ex plus .5ex minus .2ex}{0.6ex plus .2ex}
@@ -40,7 +40,11 @@
 \begin{document}
 
 % VOORBLAD INLADEN, ZORG ER ZEKER VOOR DA GE DEZE SHIT HEBT GEDOWNLOAD ZIE DE WHATSAPP
-\includepdf[pages=-,pagecommand={}]{Voorblad_Groepstaak_AI}
+\IfFileExists{Voorblad_Groepstaak_AI.pdf}{%
+  \includepdf[pages=-,pagecommand={}]{Voorblad_Groepstaak_AI}%
+}{%
+  \begin{center}\textbf{\Large Voorblad ontbreekt: upload Voorblad\_Groepstaak\_AI.pdf}\end{center}%
+}
 \newpage
 
 \section{Introduction}
@@ -54,7 +58,7 @@ The ISIC~2024 Kaggle challenge~\cite{kaggle_isic2024} addresses this triage prob
   \label{eq:pauc}
 \end{equation}
 
-with $\mathrm{FPR}(t)$ the false-positive rate at a TPR of $t$. Only the high-sensitivity part of the curve is relevant for triage. The score ranges from 0 to 0.2 and equals 0.02 for a random ranking. The first part covers the \hyperref[sec:method]{methodology} used in this project, consisting of the \hyperref[subsec:features]{feature engineering} evaluated with a gradient-boosting baseline and an \hyperref[subsec:errorstudy]{error study}. \textbf{VUL HIER NOG VERDER AAN VOOR DE VOLGENDE SECTIES DIE GESCHREVEN ZULLEN WORDEN.}
+with $\mathrm{FPR}(t)$ the false-positive rate at a TPR of $t$. Only the high-sensitivity part of the curve is relevant for triage. The score ranges from 0 to 0.2 and equals 0.02 for a random ranking. The first part covers the \hyperref[sec:method]{methodology} used in this project, consisting of the \hyperref[subsec:features]{feature engineering} evaluated with a gradient-boosting baseline and an \hyperref[subsec:errorstudy]{error study}, including age-related and further patient-level features, and an \hyperref[subsec:aux]{auxiliary target} based on the training-only \texttt{lesion\_id} column. \textbf{VUL HIER NOG VERDER AAN VOOR DE VOLGENDE SECTIES DIE GESCHREVEN ZULLEN WORDEN.}
 
 \section{Methodology}
 \label{sec:method}
@@ -81,13 +85,46 @@ through a z-score and a rank,
 
 with $x_{ij}$ feature $j$ of lesion $i$ and $\mu$, $\sigma$ computed over the $n_{p(i)}$ lesions of patient $p(i)$. The z-score is also computed per patient and anatomical site (three groupings) and lesion counts per patient and site are added. These features use no labels and can therefore be computed on the hidden test set. Finally, principal component analysis PCA (fitted per fold)~\cite{jolliffe2016pca} is tested as an alternative.
 
+\paragraph{Age features.}
+Age is otherwise only used as a raw column. Two additions are tested. First, six interactions: age multiplied with a head/neck indicator, hue, nevus confidence, normalised colour and $\Delta B$, plus age relative to the median age of the hospital. Second, a \emph{peer} z-score that compares a lesion with the lesions of \emph{other} patients in the same age group $g$ ($<$40, 40--55, 55--70, $\ge$70 years, unknown), optionally combined with sex or anatomical site,
+
+\begin{equation}
+  z^{\mathrm{peer}}_{ij} = \frac{x_{ij} - \mu_{g(i),j}}{\sigma_{g(i),j} + \varepsilon}.
+  \label{eq:peer}
+\end{equation}
+
+Unlike Eq.~\eqref{eq:patient}, $\mu$ and $\sigma$ now use other patients, so they are estimated on the training folds only; groups with fewer than 30 lesions fall back to the global statistics. The idea is that a lesion that is common at 30 years can be unusual at 75.
+
+\paragraph{Patient-level features.}
+The z-score of Eq.~\eqref{eq:patient} removes the level of the patient: $z = 2$ means something different for a patient with only light spots than for one with many dark moles. Three further groups of features were therefore added to describe the patient more directly. They are based on ten key columns $K$ that cover the colour, size and shape of a lesion: hue, $\Delta B$, $B$, nevus confidence, normalised colour, diameter, area, colour variation, border irregularity and eccentricity.
+
+The first group describes the patient as a whole. For each key column, the mean and the standard deviation over all lesions of the patient are added, which gives 20 features. They tell the model, for example, whether a patient has mostly dark or mostly light lesions.
+
+The second group measures how unusual a lesion is over all key columns together, instead of one column at a time. The atypicality score averages the absolute z-scores of Eq.~\eqref{eq:patient} over the key columns,
+
+\begin{equation}
+  a_i = \frac{1}{|K|}\sum_{j \in K} |z_{ij}| .
+  \label{eq:atyp}
+\end{equation}
+
+A lesion that deviates slightly in many columns thus scores as high as one that deviates strongly in a single column. Besides $a_i$, this group contains the largest absolute z-score of the lesion, the rank of $a_i$ within the patient and an indicator of whether the lesion is the most atypical one of its patient. Two features describe the patient instead: the number and the fraction of atypical lesions, defined as lesions with $\max_j |z_{ij}| > 2$. Together this gives 7 features.
+
+The third group replaces the mean and standard deviation of Eq.~\eqref{eq:patient} by the median and the median absolute deviation (MAD)~\cite{leys2013mad}. This robust z-score is computed for all 45 patient columns,
+
+\begin{equation}
+  z^{\mathrm{rob}}_{ij} = \frac{x_{ij} - \operatorname{med}_{p(i),j}}{1.4826\,\mathrm{MAD}_{p(i),j} + \varepsilon},
+  \label{eq:robust}
+\end{equation}
+
+where the factor 1.4826 makes the MAD comparable to a standard deviation. When the MAD is zero, for instance because many lesions share the same value, the standard deviation is used instead. The reason for this variant is that, with the ordinary z-score, one very unusual lesion inflates $\sigma$ itself and therefore partly hides itself. The median and the MAD are hardly affected by such an outlier, so the unusual lesion stands out more clearly. All three groups use no labels and only the lesions of the patient itself, so they are computed on the full data like Eq.~\eqref{eq:patient}.
+
 \paragraph{Ablation results.}
-Table~\ref{tab:ablation} adds the feature groups one at a time. Only the patient context gives a clear gain: 0.1593 $\rightarrow$ 0.1672. The z-score within the patient and the lesion count provide most of it, this is in line with the number of moles being a risk factor for a melanoma ~\cite{Bhatt2016MelanomaMoles}. The lesion features have no effect, as trees can approximate such ratios by combining the original columns themselves. Feature importance proved to be misleading because site-specific z-scores made up 26.5\% of total split gain without a noticable performance improvement, since correlated features compete for splits and distribute these across tree ensembles~\cite{Chavent2021ESANN}. PCA keeps 99\% of the variance with 20 components but it lowers the pAUC by 0.009, the first component (29\% of the variance) even separated the classes worst. With 400,000 benign lesions, most variance describes variation in these lesions. The final LightGBM uses all 324 features. The image models only see the lesion crop; the metadata is combined with their predictions afterwards by using these predictions as extra features in LightGBM (stacking, Section~\ref{subsec:stacking})\todo{Label subsec:stacking aanmaken in de CNN/stacking-sectie}.   
+Table~\ref{tab:ablation} adds the feature groups one at a time. Only the patient context gives a clear gain: 0.1593 $\rightarrow$ 0.1672. The z-score within the patient and the lesion count provide most of it, this is in line with the number of moles being a risk factor for a melanoma~\cite{Bhatt2016MelanomaMoles}. The lesion features have no effect, as trees can approximate such ratios by combining the original columns themselves. Feature importance proved to be misleading because site-specific z-scores made up 26.5\% of total split gain without a noticable performance improvement, since correlated features compete for splits and distribute these across tree ensembles~\cite{Chavent2021ESANN}. PCA keeps 99\% of the variance with 20 components but it lowers the pAUC by 0.009, the first component (29\% of the variance) even separated the classes worst. With 400,000 benign lesions, most variance describes variation in these lesions. The final LightGBM uses all 324 features; the age and patient-level features were evaluated with the paired protocol of Section~\ref{subsec:errorstudy} and did not change this choice. The image models only see the lesion crop; the metadata is combined with their predictions afterwards by using these predictions as extra features in LightGBM (stacking, Section~\ref{subsec:stacking})\todo{Label subsec:stacking aanmaken in de CNN/stacking-sectie}.
 
 \subsection{Error study}
 \label{subsec:errorstudy}
 Since most differences in Table~\ref{tab:ablation} are small, their reliability was evaluated with three sources of uncertainty: the model seeds (LightGBM seed and sampled benign lesions), five fold splits and 300 bootstrap resamples of patients (not the lesions, these are dependent~\cite{Rutter2000Bootstrap}). Steps are compared pairwise with identical seeds and folds, this makes sure the shared noice cancels out~\cite{dietterich1998}. The model seeds barely matter (std = 0.0004), the split matters more (std = 0.0015) and the patient sample dominates (std = 0.0047, 95\% interval of the best model 0.158--0.175). Absolute scores should therefore be compared with caution. Pared difference are way more precise, the lesion features show no effect, the z-score helps in all runs but its interval include zero and the lesion count is the most reliable gain. Removing the hospital lowers the score in every run (95\% interval in the table below zero), it is a small (- 0.0026) but real effect. Since it reflects the hospital rather than the lesion, the feature is kept for the competition, but a model meant for new hospitals should logically be evaluated without it.
-  
+
 \begin{table}[t]
   \centering
   \caption{Cumulative feature ablation (LightGBM). OOF: pAUC over all lesions /
@@ -109,6 +146,72 @@ Since most differences in Table~\ref{tab:ablation} are small, their reliability 
     7. All without hospital        & 317 & 0.1648 & $0.1656 \pm 0.0014$ & $-0.0026$ (0) & $[-0.004, -0.001]$ \\
     8. All + 5 PCA colour comp.    & 329 & 0.1663 & -- & & \\
     9. 20 PCA comp. + one-hot      &  65 & 0.1500 & -- & & \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Evaluation of the age and patient-level features.}
+Following these findings, the age and patient-level features are compared with the 324-feature reference through paired differences: on two fold splits (the standard split and a second, independently drawn one) and with 300 paired bootstrap resamples of patients on the standard split. A change is only considered real if it is positive on both splits and its 95\% bootstrap interval excludes zero. The age features were tested before this protocol and only on the standard split, with a per-fold comparison. To see where the model fails, every malignant lesion $i$ also gets the false-positive rate needed to detect it,
+
+\begin{equation}
+  \mathrm{FPR}_i = \frac{1}{N_\mathrm{b}} \sum_{k\,\in\,\mathrm{benign}} \mathbf{1}\!\left[\hat{s}_k \ge \hat{s}_i\right],
+  \label{eq:fprneeded}
+\end{equation}
+
+with $\hat{s}$ the OOF score and $N_\mathrm{b}$ the number of benign lesions. A malignant lesion with $\mathrm{FPR}_i > 0.2$ is only found if more than one in five benign lesions is referred as well; such lesions are called \emph{hard}. Table~\ref{tab:extra} summarises the results.
+
+\emph{Age.} The malignancy rate rises with age, from 0.036\% below 40 to about 0.11--0.12\% from 55 years on, and 311 of the 393 malignant lesions belong to patients over 55. The type of cancer shifts as well: below 55, 60--70\% of the malignant lesions are melanoma, from 55 years on basal cell carcinoma (42--45\%) and squamous cell carcinoma (20--24\%) dominate. The model is not clearly worse in any age group: the AUC within each group is 0.95--0.96 and about 4.5\% of the malignant lesions are hard from 40 years on. Below 40 this is 10\%, but that is one lesion out of ten. The age interactions do not help ($-0.0008$): trees learn such products themselves, as with the lesion features. The peer z-score per age group and sex gives the best result ($+0.0015$, better in four of the five folds), per age group alone $+0.0014$ and per age group and site nothing ($+0.0002$, the groups become too small). Combining all age features lowers the score ($-0.0007$). With a single split, a gain of $+0.0015$ is of the same size as the split noise above (std = 0.0015), so it is promising but not confirmed.
+
+\emph{Patient-level features.} On their own, the atypicality features are the strongest features found so far: the within-patient rank of $a_i$ reaches an AUC of 0.854 and $a_i$ itself 0.850, above the best original column (hue, 0.80). The robust z-score is slightly better than the ordinary one for 28 of the 45 columns, mainly for colour (hue: 0.808 $\rightarrow$ 0.818). In the model however, every group lowers the pAUC on both splits ($-0.0008$ to $-0.0020$) and no bootstrap interval excludes zero ($P(\Delta > 0) = 0.13$--$0.32$). The model does use them (the rank of $a_i$ receives 6.0\% of the split gain), but the information was already present: $a_i$ is a function of the existing z-scores, which the trees already combine. As in the ablation, split gain shifts between correlated features without a better ranking~\cite{Chavent2021ESANN}. New calculations on the same metadata therefore do not improve the 324-feature reference, and adding several feature groups at once consistently lowered the score.
+
+\subsection{Auxiliary target}
+\label{subsec:aux}
+
+\paragraph{Method.}
+The main limitation of the dataset is the small number of positives (393). The column \texttt{lesion\_id} only exists in the training set and is filled in for 22,058 crops (5.5\%): lesions that a clinician found suspicious enough to tag and follow up. All 393 malignant lesions have one, so it marks a superset of the positives with 56 times more examples. A second LightGBM (the auxiliary model) is trained to predict whether a lesion has a \texttt{lesion\_id}, with five benign lesions per positive and always within the training folds. This uses training-only information as extra supervision, related to multitask learning~\cite{caruana1997multitask} and learning using privileged information~\cite{vapnik2009lupi}; at test time only the metadata is needed. Its knowledge is combined with the main model in two ways. A rank blend,
+
+\begin{equation}
+  s_i = (1-w)\,\frac{R\!\left(\hat{s}^{\,\mathrm{main}}_i\right)}{N} + w\,\frac{R\!\left(\hat{s}^{\,\mathrm{aux}}_i\right)}{N},
+  \qquad w \in \{0.1, 0.2, 0.3, 0.5\},
+  \label{eq:blend}
+\end{equation}
+
+with $R(\cdot)$ the rank among all $N$ lesions (the pAUC only depends on the ranking), and stacking~\cite{wolpert1992stacked}, where the auxiliary prediction becomes an extra feature of the main model. For stacking, the auxiliary predictions on the training folds are themselves out-of-fold (three inner folds grouped by patient), otherwise the feature would be too good on the training data. Both are evaluated with the paired protocol of Section~\ref{subsec:errorstudy}.
+
+\paragraph{Results.}
+The auxiliary model predicts \texttt{lesion\_id} well (AUC 0.955), but on its own it ranks malignant lesions much worse than the main model (pAUC 0.141 vs.\ 0.168, Table~\ref{tab:extra}): what a clinician finds suspicious is not the same as malignant. It mainly misses basal cell carcinoma (34 hard lesions vs.\ 9 for the main model) and squamous cell carcinoma. Mixed in with a small weight, however, it does help. With $w = 0.1$ and $w = 0.2$ the pAUC improves by $+0.0012$ and $+0.0015$. This holds on both splits, and both bootstrap intervals lie entirely above zero ($P(\Delta > 0) = 1.00$ and $0.99$). A larger weight hurts ($w = 0.5$: $-0.0030$). Stacking gives no measurable gain ($+0.0003$, one of two splits) and takes about three times longer to train. With and without the blend, the number of hard lesions is the same (18). The gain therefore comes from a better ranking within the pAUC region, not from finding extra lesions. Two limitations remain. First, the weight was chosen on the same data, although both small weights help. Second, the share of tagged lesions differs strongly per hospital (0.8\% to 17.5\%). The auxiliary model thus partly learns how often a hospital follows up lesions.
+
+This is the only confirmed gain on top of the 324-feature reference, and it comes from new \emph{information} rather than new calculations on the same metadata. The final tabular model therefore combines LightGBM with the auxiliary model in a rank blend ($w \approx 0.15$), which raises the OOF pAUC from 0.1677 to 0.1696 on the standard split (0.1701 $\rightarrow$ 0.1712 on the second split). The peer z-score per age group and sex remains a candidate for a confirmation with the paired protocol.
+
+\begin{table}[t]
+  \centering
+  \caption{New features and the auxiliary target compared with the 324-feature reference (OOF 0.1677).
+    $\Delta$: average gain over two fold splits, with the number of splits that improved between brackets.
+    CI and $P$: patient bootstrap. $^\dagger$Tested on one split only; between brackets the number of improved folds out of five.}
+  \label{tab:extra}
+  \small
+  \begin{tabular}{@{}lrclcc@{}}
+    \toprule
+    Variant & \# & OOF & $\Delta$ (splits$>$0) & 95\% CI & $P(\Delta>0)$ \\
+    \midrule
+    \multicolumn{6}{@{}l}{\emph{Age}} \\
+    \quad Age interactions$^\dagger$                 & 330 & 0.1669 & $-0.0008$ & -- & -- \\
+    \quad Peer z: age group$^\dagger$                & 369 & 0.1691 & $+0.0014$ (3/5) & -- & -- \\
+    \quad Peer z: age group + sex$^\dagger$          & 369 & 0.1692 & $+0.0015$ (4/5) & -- & -- \\
+    \quad Peer z: age group + site$^\dagger$         & 369 & 0.1679 & $+0.0002$ & -- & -- \\
+    \quad All age features$^\dagger$                 & 465 & 0.1670 & $-0.0007$ & -- & -- \\
+    \multicolumn{6}{@{}l}{\emph{Patient level}} \\
+    \quad Patient mean and std                       & 344 & 0.1666 & $-0.0014$ (0) & $[-0.0029, 0.0007]$ & 0.13 \\
+    \quad Atypicality                                & 331 & 0.1672 & $-0.0012$ (0) & $[-0.0024, 0.0019]$ & 0.32 \\
+    \quad Robust z-score                             & 369 & 0.1668 & $-0.0008$ (0) & $[-0.0026, 0.0007]$ & 0.16 \\
+    \quad All patient-level features                 & 396 & 0.1664 & $-0.0020$ (0) & $[-0.0040, 0.0010]$ & 0.13 \\
+    \multicolumn{6}{@{}l}{\emph{Auxiliary target (\texttt{lesion\_id})}} \\
+    \quad Auxiliary model alone                      & 324 & 0.1411 & $-0.0283$ (0) & $[-0.0350, -0.0177]$ & 0.00 \\
+    \quad Rank blend, $w = 0.1$                      & 324 & 0.1691 & $+0.0012$ (2) & $[\phantom{-}0.0006, 0.0023]$ & 1.00 \\
+    \quad Rank blend, $w = 0.2$                      & 324 & 0.1696 & $+0.0015$ (2) & $[\phantom{-}0.0003, 0.0037]$ & 0.99 \\
+    \quad Rank blend, $w = 0.3$                      & 324 & 0.1692 & $+0.0009$ (2) & $[-0.0009, 0.0043]$ & 0.89 \\
+    \quad Rank blend, $w = 0.5$                      & 324 & 0.1657 & $-0.0030$ (0) & $[-0.0062, 0.0026]$ & 0.18 \\
+    \quad Stacking                                   & 325 & 0.1688 & $+0.0003$ (1) & $[-0.0018, 0.0039]$ & 0.76 \\
     \bottomrule
   \end{tabular}
 \end{table}
