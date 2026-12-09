@@ -60,8 +60,9 @@ class MemoryDataset(Dataset):
 
 
 def train_fold(df, folds, fold, images, train_target="target", epochs=5, image_size=128, lr=3e-4,
-               batch_size=64, neg_per_pos=50, num_workers=4, seed=42, pretrained=True):
-    """Train 1 CNN met fold `fold` als validatie. Geeft de voorspellingen op de validatiefold terug."""
+               batch_size=64, neg_per_pos=50, num_workers=4, seed=42, pretrained=True, save_path=None):
+    """Train 1 CNN met fold `fold` als validatie. Geeft de voorspellingen op de validatiefold terug.
+    Met save_path worden de gewichten na de laatste epoch bewaard (nodig om later op de testset te voorspellen)."""
     random.seed(seed)
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -109,17 +110,21 @@ def train_fold(df, folds, fold, images, train_target="target", epochs=5, image_s
         print(f"  fold {fold} | epoch {epoch + 1}/{epochs} | {len(epoch_df)} beelden | "
               f"loss {total_loss / len(train_loader.dataset):.4f} | val pAUC {val_pauc:.4f} | {time.time() - t0:.0f}s")
 
+    if save_path is not None:
+        torch.save(model.state_dict(), save_path)
     # voorspellingen van de laatste epoch = de OOF voor deze fold
     return val_df["isic_id"].values, np.array(val_probs)
 
 
-def run_oof(df, folds, images, **kwargs):
-    """CNN op elke fold trainen. Geeft (oof, fold_scores) terug, oof in dezelfde volgorde als df."""
+def run_oof(df, folds, images, save_dir=None, name="cnn", **kwargs):
+    """CNN op elke fold trainen. Geeft (oof, fold_scores) terug, oof in dezelfde volgorde als df.
+    Met save_dir worden de gewichten per fold bewaard als {save_dir}/{name}_fold{k}.pt."""
     oof = np.zeros(len(df))
     fold_scores = []
     position = {isic_id: k for k, isic_id in enumerate(df["isic_id"].values)}
     for fold in np.unique(folds):
-        ids, probs = train_fold(df, folds, fold, images, **kwargs)
+        save_path = None if save_dir is None else f"{save_dir}/{name}_fold{fold}.pt"
+        ids, probs = train_fold(df, folds, fold, images, save_path=save_path, **kwargs)
         oof[[position[i] for i in ids]] = probs
         score = score_pauc(df["target"].values[folds == fold], oof[folds == fold])
         fold_scores.append(score)
@@ -179,3 +184,18 @@ def predict_images(model, df, images, image_size=128, batch_size=128, num_worker
     ids, probs = predict(model, loader, device)
     assert list(ids) == list(df["isic_id"].astype(str)), "volgorde van de voorspellingen klopt niet"
     return np.array(probs)
+
+
+def predict_folds(weight_paths, df, images, image_size=128, batch_size=128, num_workers=4):
+    """Gemiddelde kans van de fold-modellen voor alle beelden in df.
+    Zo komen de CNN-features op de testset van hetzelfde soort modellen (getraind op 80% van de data)
+    als de OOF-features waarop LightGBM getraind is."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    preds = []
+    for path in weight_paths:
+        model = SkinLesionClassifier(pretrained=False)
+        model.load_state_dict(torch.load(path, map_location=device))
+        model.to(device)
+        preds.append(predict_images(model, df, images, image_size=image_size, batch_size=batch_size,
+                                    num_workers=num_workers))
+    return np.mean(preds, axis=0)
