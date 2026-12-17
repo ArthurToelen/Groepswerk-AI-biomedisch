@@ -1,0 +1,217 @@
+\documentclass{article}
+% \usepackage[dutch]{babel}
+\usepackage{graphicx}
+\usepackage[colorlinks, linkcolor=black, citecolor=black, urlcolor=blue]{hyperref}
+\usepackage{geometry}
+\geometry{tmargin=3cm, bmargin=2.2cm, lmargin=2.2cm, rmargin=2cm}
+\usepackage{todonotes}
+\usepackage{subcaption}
+\usepackage{ifthen}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{url}
+\usepackage[numbib]{tocbibind}
+\usepackage{subfiles}
+\usepackage{parskip}
+% \usepackage[inkscapelatex=false]{svg} % vereist Inkscape + -shell-escape; enkel aanzetten als je .svg gebruikt
+\usepackage{booktabs}
+% \usepackage{minted} % vereist -shell-escape + Pygments; listings doet hetzelfde
+\usepackage{color}
+\usepackage{xcolor, colortbl}
+\usepackage{float}
+\usepackage{pdfpages}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{comment}
+\usepackage{listings}
+\usepackage{textcomp}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{titlesec}
+\begin{comment}
+    \titlespacing*{\section}{0pt}{1.2ex plus .5ex minus .2ex}{0.6ex plus .2ex}
+\AtBeginDocument{%
+  \setlength{\abovedisplayskip}{4pt plus 2pt minus 2pt}\setlength{\belowdisplayskip}{4pt plus 2pt minus 2pt}%
+  \setlength{\abovedisplayshortskip}{2pt plus 2pt}\setlength{\belowdisplayshortskip}{2pt plus 2pt}}
+\setlength{\intextsep}{6pt plus 2pt minus 2pt}
+\end{comment}
+
+
+\begin{document}
+
+% VOORBLAD INLADEN, ZORG ER ZEKER VOOR DA GE DEZE SHIT HEBT GEDOWNLOAD ZIE DE WHATSAPP
+\IfFileExists{Voorblad_Groepstaak_AI.pdf}{%
+  \includepdf[pages=-,pagecommand={}]{Voorblad_Groepstaak_AI}%
+}{%
+  \begin{center}\textbf{\Large Voorblad ontbreekt: upload Voorblad\_Groepstaak\_AI.pdf}\end{center}%
+}
+\newpage
+
+
+
+\section{Introduction}
+
+Basal cell carcinoma, squamous cell carcinoma and cutaneous melanoma are the most common types of skin cancer. Melanoma is the least common of the three, but also the most deadly, with an estimated 337,969 new cases and 58,398 deaths worldwide in 2024~\cite{globocan_melanoma}. Finding it early makes a big difference for survival. The difficult part is triage, which means deciding which lesions a dermatologist actually needs to see, while waiting lists can run from months to years~\cite{Lambert2025}. Doctors use visual criteria for this, such as the ABCD rule~\cite{Nachbar1994} and the ``ugly duckling'' sign. The idea behind the ugly duckling sign is that the moles of one person usually look alike, so a mole that looks different from the others is suspicious~\cite{jensen2015abcdef}.
+
+The ISIC~2024 Kaggle challenge~\cite{kaggle_isic2024} focuses on this triage problem and uses the SLICE-3D dataset~\cite{kurtansky2024slice3d}. This dataset contains $15\times15$~mm crops taken from 3D total-body photographs at seven dermatology centres. The image quality is closer to a smartphone picture than to dermoscopy. The training set has 401,059 crops from 1,042 patients with only 393 malignant crops (about 0.098\%). Every crop comes with metadata such as age, sex and hospital, together with automatic measurements of the size, shape, colour and 3D position of the lesion. The hidden test set has about 500,000 crops from more than 1,200 patients. Submissions are scored with the partial area under the ROC curve (pAUC) above a true-positive rate of 80\%~\cite{wiki:pauc},
+\begin{equation}
+  \mathrm{pAUC} = \int_{0.8}^{1} \bigl[\,1 - \mathrm{FPR}(t)\,\bigr]\,\mathrm{d}t ,
+  \label{eq:pauc}
+\end{equation}
+where $\mathrm{FPR}(t)$ is the false-positive rate at a TPR of $t$. The score goes from 0 to 0.2, a complete random ranking gets 0.02. The winning team, out of 2,739 teams, reached a private score of 0.1726~\cite{kurtansky2025triage}.
+
+Section~\ref{sec:method} describes the tabular model on the metadata. It covers the feature engineering and an error study to find out which differences are real and which are just noise. After that, some extra metadata features and an auxiliary target were tried. Section~\ref{sec:image} adds image models to the tabular model with stacking and reports the score on the hidden test set. Section~\ref{sec:discussion} looks at which cancers the final model still misses and what the score means for triage in practice.
+
+\section{Tabular model}
+\label{sec:method}
+
+\subsection{Feature engineering and ablation}
+\label{subsec:features}
+
+\paragraph{Related solutions.}
+The top solutions of the competition combined image models with gradient-boosted trees such as CatBoost, LightGBM and XGBoost, trained on the metadata~\cite{kurtansky2025triage}. A large part of their score came from patient context, which copies the ugly duckling idea. Examples are the size of a lesion compared to the other lesions of the same patient and the number of lesions a patient has. Other things also used by top solutions include one shared data split for the image and tabular models or undersampling the benign lesions because of the extreme class imbalance~\cite{isic2nd, isic9th, isic3rd}.
+
+\paragraph{Evaluation.}
+All experiments use the same 5-fold split, grouped by patient so that no patient ends up in both the training and the validation part~\cite{pedregosa2011}. Twenty seeds were tried and the most balanced split was kept, with 73 to 86 malignant lesions per fold. A single fold turned out to be too noisy to compare models. That is why every lesion gets an out-of-fold (OOF) prediction. The pAUC is then computed over all 393 malignant lesions together. In each fold, three LightGBM~\cite{lightgbm_docs} models are trained on all malignant lesions plus a random sample of 100 times as many benign ones (a different sample for each model). Their predictions are averaged.
+
+\paragraph{Features.}
+The baseline uses the 34 numeric metadata columns that are also available at test time, plus 45 one-hot categories like sex and anatomical site. Colums that only exist in the training set are left out. On top of this come 16 lesion features, for example shape ratios and the colour contrast with the surrounding skin. The last group is the patient context, where every lesion is compared with the other lesions of the same patient through a z-score and a rank,
+\begin{equation}
+  z_{ij} = \frac{x_{ij} - \mu_{p(i),j}}{\sigma_{p(i),j} + \varepsilon},
+  \qquad
+  r_{ij} = \frac{1}{n_{p(i)}} \sum_{k \in p(i)} \mathbf{1}\!\left[x_{kj} \le x_{ij}\right].
+  \label{eq:patient}
+\end{equation}
+Here $x_{ij}$ is feature $j$ of lesion $i$, and $\mu$ and $\sigma$ are computed over the $n_{p(i)}$ lesions of patient $p(i)$. The z-score is also computed per patient and anatomical site and the number of lesions per patient and per site is added as well. None of these features use labels, so they can also be computed on the hidden test set.
+
+\paragraph{Ablation results.}
+Table~\ref{tab:ablation} adds the feature groups one by one. Only the patient context gives a clear improvement, from 0.1593 to 0.1672. Most of this comes from the z-score within the patient and the lesion count, which fits with the number of moles being a known risk factor for melanoma~\cite{Bhatt2016MelanomaMoles}. The lesion features do not change the score, probably because the trees can already approximate those ratios themselves. Feature importance was not very useful here. The site-specific z-scores got 26.5\% of the split gain, but did not clearly improve the score. Correlated features compete for the same splits, so the gain gets spread over all of them~\cite{Chavent2021ESANN}. PCA~\cite{jolliffe2016pca} made the score worse (0.1500). With 400,000 benign lesions, most of the variance in the data describes differences between benign lesions and not what makes a lesion malignant. The final tabular model therefore uses all 324 features. After an update of the LightGBM package, the same model scores 0.1677, this is the reference value for the rest of the report.
+
+\begin{table}[t]
+  \centering
+  \caption{Cumulative feature ablation (LightGBM). OOF: pAUC over all lesions.
+    10 runs: mean $\pm$ std over 5 seeds and 5 splits. $\Delta$: paired gain over
+    the previous set (runs out of 10 that improved) with 95\% patient-bootstrap CI.}
+  \label{tab:ablation}
+  \small
+  \begin{tabular}{@{}lrccll@{}}
+    \toprule
+    Feature set & \# & OOF & 10 runs & $\Delta$ (runs$>$0) & 95\% CI \\
+    \midrule
+    1. Metadata + one-hot          &  79 & 0.1593 & $0.1596 \pm 0.0010$ & & \\
+    2. + lesion features           &  95 & 0.1593 & $0.1598 \pm 0.0010$ & $+0.0002$ (6) & $[-0.002, 0.002]$ \\
+    3. + z-score within patient    & 140 & 0.1624 & $0.1632 \pm 0.0014$ & $+0.0034$ (10) & $[-0.002, 0.010]$ \\
+    \quad Compact (+ lesion count) & 141 & 0.1655 & $0.1660 \pm 0.0014$ & $+0.0028$ (10) & $[\phantom{-}0.001, 0.006]$ \\
+    4. + site z-scores, ranks, counts & 324 & \textbf{0.1672} & $\mathbf{0.1682 \pm 0.0016}$ & $+0.0021$ (9) & $[-0.002, 0.005]$ \\
+    5. All without hospital        & 317 & 0.1648 & $0.1656 \pm 0.0014$ & $-0.0026$ (0) & $[-0.004, -0.001]$ \\
+    6. 20 PCA comp.\ + one-hot     &  65 & 0.1500 & -- & & \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Error study}
+\label{subsec:errorstudy}
+
+\paragraph{Sources of noise.}
+Most differences in Table~\ref{tab:ablation} are small, so three sources of noise were measured. The first is the model seed, which sets the LightGBM seed and which benign lesions are sampled. The second is the fold split, tested with five different splits. The third is the sample of patients, estimated with 300 bootstrap resamples. The bootstrap resamples patients and not lesions, because lesions of the same patient are not independent~\cite{Rutter2000Bootstrap}. The seed hardly matters (std = 0.0004) and the split matters a bit more (std = 0.0015). The sample of patients has by far the largest effect (std = 0.0047), and the 95\% interval of the best model goes from 0.158 to 0.175. To cancel out this shared noise, steps are compared in pairs with the same seeds and folds~\cite{dietterich1998}. From this point on, a change only counts as real if it improves the score on two independent fold splits and its 95\% paired bootstrap interval does not contain zero.
+
+\paragraph{Hospitals.}
+Removing the hospital columns lowers the score in every run (row 5 in Table~\ref{tab:ablation}). The effect is small ($-0.0026$), but it is consistent. To see how the model handles a hospital it has never seen, each centre was left out once. This costs about 0.010 (from 0.1677 to 0.1576, weighted by the number of malignant lesions), which is about as much as the whole patient context added. Without the hospital columns the drop stays (0.1556), so the model does not simply memorise the hospital. The new centre itself is different, for example because of other patients, other cameras or other referral habits. For the competition the hospital columns are kept, since all test cenrtes also appear in the training data.
+
+\subsection{Further metadata features}
+\label{subsec:extra}
+
+\paragraph{Age.}
+Up to here, age was only used as a raw column. However, it might have an effect: the malignancy rate goes up from 0.036\% below 40 years to 0.11--0.12\% from 55 years on. From that age on, basal cell carcinoma becomes more common than melanoma. Still, the model is not clearly worse for any age group (AUC 0.95--0.96 in each group). Multiplying age with colour features did not help, probably because the trees already learn such interactions. Another idea was a peer z-score, which compares a lesion with lesions of \emph{other} patients in the same age group. A lesion that is normal at 30 years can be unusual at 75. These group statistics were only estimated on the training folds. The peer z-score per age group and sex gave $+0.0015$ (four out of five folds better), which is about the size of the split noise.
+
+\paragraph{Patient-level features.}
+The z-score of Eq.~\eqref{eq:patient} removes the overall level of the patient, so three extra groups were tried on ten key columns for colour, size and shape. The first group is the mean and standard deviation of each key column over all lesions of the patient. The second is an atypicallity score $a_i$, the mean absolute z-score over the key columns, together with its rank within the patient. The third is a robust z-score based on the median and the median absolute deviation~\cite{leys2013mad}. With a normal z-score, one very unusual lesion makes $\sigma$ larger and partly hides itself. The robust version avoids this and on their own these were the strongest features found in the project. The rank of $a_i$ reaches an AUC of 0.854, compared to 0.80 for the best original column. In the model, however, every group made the pAUC slightly worse on both splits ($-0.0008$ to $-0.0020$). Looking back this makes sense, because $a_i$ is built from z-scores that the trees could already combine.
+
+\subsection{Auxiliary target}
+\label{subsec:aux}
+
+\paragraph{Method.}
+The biggest limitation of the dataset is the small number of positive cases. The column \texttt{lesion\_id} only exists in the training set. It is filled in for 22,058 crops (5.5\%), which are lesions that a clinician found suspicious enough to tag and follow up. All 393 malignant lesions have one, so this column marks a larger group that contains all positives and has 56 times more examples. An auxiliary LightGBM model is trained to predict whether a lesion has a \texttt{lesion\_id}, always using only the training folds. This way, information that only exists during training is used as extra supervision, which is related to multitask learning~\cite{caruana1997multitask} and learning using privileged information~\cite{vapnik2009lupi}. At test time the model only needs the metadata. The auxiliary model is combined with the main model in two ways. The first is a rank blend, a weighted mean of both rankings where the auxiliary model gets weight $w$. The second is stacking~\cite{wolpert1992stacked}, where the OOF prediction of the auxiliary model is added as an extra feature to the main model.
+
+\paragraph{Results.}
+The auxiliary model predicts \texttt{lesion\_id} well (AUC 0.955), but on its own it ranks the malignant lesions a lot worse than the main model (0.1411 vs.\ 0.1677, Table~\ref{tab:extra}). A lesion that a clinician finds suspicious is clearly not always malignant. With a small weight in the blend it does help, with $w = 0.1$ and $w = 0.2$ the pAUC goes up by $+0.0012$ and $+0.0015$ on both splits with both bootstrap intervals above zero (a larger weight makes the result worse). Stacking gives no measurable gainn. The auxiliary model mostly misses basal cell carcinoma (34 hard lesions vs.\ 9 for the main model), which explains why a large weight hurts. Two things make this result less certain. The weight was chosen on the same data. On top of that, the share of tagged lesions is very different per hospital (0.8\% to 17.5\%), so the model partly learns how often a hospital follows up its lesions. Still, this was the only gain on the metadata that passed the error study, and it came from adding new information instead of new calculations on the same columns. That is why \texttt{lesion\_id} was also used as a target for the image model.
+
+\begin{table}[t]
+  \centering
+  \caption{Further metadata features and the auxiliary target compared with the 324-feature reference (OOF 0.1677).
+    $\Delta$: average paired gain over two fold splits (splits that improved). CI and $P$: patient bootstrap.
+    $^\dagger$Only one split, with the improved folds out of five between brackets.}
+  \label{tab:extra}
+  \small
+  \begin{tabular}{@{}lrclcc@{}}
+    \toprule
+    Variant & \# & OOF & $\Delta$ (splits$>$0) & 95\% CI & $P(\Delta>0)$ \\
+    \midrule
+    Peer z: age group + sex$^\dagger$                & 369 & 0.1692 & $+0.0015$ (4/5) & -- & -- \\
+    Robust z-score                                   & 369 & 0.1668 & $-0.0008$ (0) & $[-0.0026, 0.0007]$ & 0.16 \\
+    Auxiliary model alone                            & 324 & 0.1411 & $-0.0283$ (0) & $[-0.0350, -0.0177]$ & 0.00 \\
+    Rank blend, $w = 0.1$                            & 324 & 0.1691 & $+0.0012$ (2) & $[\phantom{-}0.0006, 0.0023]$ & 1.00 \\
+    Rank blend, $w = 0.2$                            & 324 & 0.1696 & $+0.0015$ (2) & $[\phantom{-}0.0003, 0.0037]$ & 0.99 \\
+    Stacking                                         & 325 & 0.1688 & $+0.0003$ (1) & $[-0.0018, 0.0039]$ & 0.76 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Image models and stacking}
+\label{sec:image}
+
+\paragraph{Image model.}
+The image model is an EfficientNet-B0~\cite{tan2019efficientnet} pretrained on ImageNet. It is fine-tuned on the crops resized to $128\times128$ pixels with AdamW (learning rate $3\cdot10^{-4}$ with cosine decay), using random flips, a random resized crop and a mild colour jitter as augmentation. Just like for LightGBM, every epoch uses all malignant lesions and a new random sample of 50 times as many benign ones.
+
+\paragraph{First attempt.}
+The first CNN was trained on fold~0 only. After five epochs it reaches a pAUC of 0.1145. That is clearly better than random, but lower than LightGBM on the same fold (0.1518). The CNN ranks the lesions quite differently from LightGBM (Spearman 0.45), but simply averaging both rankings made the score worse (from 0.1518 to 0.1454), since the weaker CNN gets the same weight. Training for ten epochs did not help either (0.1062). The training loss kept going down (from 0.122 to 0.033) while the validation pAUC stayed around 0.10 from epoch four on. With only about 307 malignant lesions per training fold, the CNN overfits quickly.
+
+\paragraph{Out-of-fold predictions.}
+To combine the CNN with LightGBM in a better way, every lesion needs a prediction from a CNN that never saw its patient. Five CNNs were therefore trained on the same patient folds as LightGBM. The number of epochs was fixed at five and the last epoch is always used, so the validation fold is never used to pick a model. Reading the crops from the HDF5 file during training was very slow, about 30 minutes per epohc. Loading all crops into memory once brought this down to about 70 seconds. The CNN reaches an OOF pAUC of 0.1306 (between 0.1145 and 0.1404 per fold). Based on Section~\ref{subsec:aux}, a second CNN was trained to predict whether a lesion has a \texttt{lesion\_id}. It learns this target reasonably well (AUC 0.868), but ranks the malignant lesions slightly worse (0.1221).
+
+\paragraph{Stacking.}
+Both OOF CNN predictions are added as extra features to the 324-feature LightGBM, so the trees can learn when the image adds something~\cite{isic2nd}. Table~\ref{tab:final} compares the variants in pairs. The CNN trained on \texttt{lesion\_id} helps more than the CNN trained on malignancy ($+0.0043$ vs.\ $+0.0029$), even though it is weaker on its own. The two CNNs agree very little (Spearman 0.225). A likely explanation is that the second CNN learns what a suspicious lesion looks like, which is something the metadata do not capture. With both CNNs the OOF pAUC goes up from 0.1677 to 0.1731 ($+0.0053$, better in four of the five folds) and the bootstrap interval lies completely above zero. This is the biggest improvement in the project. Stacking also works better than the best rank blend with the CNN ($+0.0036$). An ugly duckling z-score of the CNN scores within the patient (Eq.~\eqref{eq:patient}) did not give a reliable gain ($+0.0008$). The rank blend from Section~\ref{subsec:aux} was not added, because \texttt{lesion\_id} now already enters through the CNN. Combining both was not tested.
+
+\paragraph{Hidden test set.}
+For the first submission, one CNN per target was retrained on all training data and used for the test lesions. On the private test set the CNN features helped ($+0.0026$), but less than the OOF results suggested. A possible reason is that this full-data CNN is not the same kind of model as the five fold CNNs whose OOF predictions LightGBM was trained on, so its outputs may be on a different scale. The final submission therefore uses the average of the five fold CNNs. This gave the best result on both parts of the test set (0.1670 private, Table~\ref{tab:final}).
+
+\begin{table}[t]
+  \centering
+  \caption{Stacking of the CNN predictions into LightGBM. $\Delta$: paired OOF gain over the reference (improved folds out of five) with 95\% patient-bootstrap CI.
+    Public and private: hidden test set, scored as Kaggle late submissions. The private score is the official ranking.}
+  \label{tab:final}
+  \small
+  \begin{tabular}{@{}lccccc@{}}
+    \toprule
+    Model (CNN predictions on the test set) & OOF & $\Delta$ (folds$>$0) & 95\% CI & Public & Private \\
+    \midrule
+    LightGBM, 324 features                      & 0.1677 & & & 0.1784 & 0.1629 \\
+    \quad + CNN on malignancy                   & 0.1707 & $+0.0029$ (3) & $[-0.0009, 0.0084]$ & -- & -- \\
+    \quad + CNN on \texttt{lesion\_id}          & 0.1720 & $+0.0043$ (4) & $[\phantom{-}0.0002, 0.0081]$ & -- & -- \\
+    \quad + both CNNs (1 full-data CNN)         & 0.1731 & $+0.0053$ (4) & $[\phantom{-}0.0008, 0.0107]$ & 0.1730 & 0.1655 \\
+    \quad + both CNNs (mean of 5 fold CNNs)     & 0.1731 & $+0.0053$ (4) & $[\phantom{-}0.0008, 0.0107]$ & 0.1780 & \textbf{0.1670} \\
+    \midrule
+    Winning solution~\cite{kurtansky2025triage} (external data) & -- & & & -- & 0.1726 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Missed cancers.}
+Melanoma \emph{in situ} is the hardest cancer type for the model. At the threshold that finds 80\% of all cancers, only 68\% of these early melanomas are found. The CNN mainly helps for basal cell carcinoma (from 0.166 to 0.175) and squamous cell carcinoma, but with only 73 to 163 lesions per type these numbers are only an indication.
+
+\paragraph{Meaning for triage.}
+To find 80\% of the cancers, the final model has to refer 3.8\% of all lesions. That comes down to 47 benign lesions per cancer found, compared to 61 without the CNN. For 90\% sensitivity this goes up to 87 benign lesions per cancer (123 without the CNN), so the image model removes about 22\% of the unnecessary referrals to specialists. In practice the model is more useful to prioritise lesions within one total-body scan than to decide which patients need a dermatologist.
+
+\paragraph{Limitations.}
+The model does not transfer perfectly to new hospitals (Section~\ref{subsec:errorstudy}). The stacking gain might also be a bit optimistic, because the CNNs of the other folds did see the validation fold of LightGBM during training. Finally, the top solutions used external images~\cite{kurtansky2025triage}, which this project did not. Without them, the final model reaches an OOF pAUC of 0.1731 and a private test score of 0.1670, about 0.006 below the winning solution.
+
+\newpage
+\bibliographystyle{IEEEtran}
+\bibliography{referenties}
+
+\includepdf[pages=-,pagecommand={}]{GebruikAi}
+
+\end{document}
